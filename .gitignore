@@ -1,0 +1,42 @@
+# 环境变量和密钥
+.env
+*_API.txt
+*_api.txt
+.runtime_secrets/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# 日志
+logs/
+*.log
+
+# 数据目录（不上传到 GitHub，体积太大）
+qdrant_storage/
+app_cache/
+storage2/
+Data2/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+# 运行缓存和评估中间产物
+cache/
+eval_outputs/
+agent_eval_dataset.json
+agent_generation_cache*.jsonl
+agent_generation_cache_summary*.json
+agent_score_logs*.jsonl
+agent_score_summary*.json
+agent_eval_dataset_candidates*.json
+agent_eval_dataset_summary*.json
+agent_eval_dataset_failed_samples*.jsonl
+agent_eval_dataset_generation_checkpoint*.json
+
+# 编辑器/本地临时文件
+.vscode/
+.idea/

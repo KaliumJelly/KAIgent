@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+slowapi
+openai
+zhipuai>=2.0.1
+pyarrow>=14.0.0
+requests
+numpy
+qdrant-client
+mcp
+streamlit
+arize-phoenix
+openinference-instrumentation-openai==0.1.52
+opentelemetry-sdk
+opentelemetry-exporter-otlp-proto-http
+narwhals==2.22.1
+python-dotenv
