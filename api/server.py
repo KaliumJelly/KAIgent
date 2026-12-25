@@ -26,6 +26,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
+from agent import settings  # noqa: F401  加载 .env
 from agent.core import run_agent
 
 # 配置区

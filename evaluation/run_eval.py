@@ -17,12 +17,13 @@ import hashlib
 import json
 import math
 import os
+import sys
 import re
 import threading
 import time
 import traceback
 from datetime import datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from openai import OpenAI
@@ -32,12 +33,12 @@ SCORING_BACKEND = "qwen35_plus_agent_judge_v2"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 KAIGENT_ROOT = SCRIPT_DIR.parent if SCRIPT_DIR.name.lower() in {"code", "evaluation"} else SCRIPT_DIR
-WORKSPACE_ROOT = KAIGENT_ROOT.parent
-KAISTUDY_ROOT = Path(os.getenv("KAISTUDY_ROOT", str(WORKSPACE_ROOT / "KAIStudy")))
+if str(KAIGENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(KAIGENT_ROOT))
+from agent.settings import require_key
 
 DEFAULT_OUTPUT_DIR = KAIGENT_ROOT / "eval_outputs"
 DEFAULT_AGENT_GENERATION_CACHE = DEFAULT_OUTPUT_DIR / "agent_generation_cache.jsonl"
-DEFAULT_QWEN_API_KEY_PATH = KAIGENT_ROOT / "Qwen_API.txt"
 
 SCORE_LOG_FILENAME = "agent_score_logs.jsonl"
 SCORE_SUMMARY_FILENAME = "agent_score_summary.json"
@@ -115,15 +116,6 @@ def to_jsonable(obj: Any) -> Any:
 
 
 # 读取 api key 所需的数据或配置，并处理缺失/空文件等边界情况。
-def load_api_key(path: str | Path) -> str:
-    p = Path(path).expanduser()
-    with open(p, "r", encoding="utf-8") as f:
-        key = f.read().strip()
-    if not key:
-        raise ValueError(f"API key 文件为空: {p}")
-    return key
-
-
 # 向日志或 JSONL 文件追加 jsonl，避免中断后丢失已完成进度。
 def append_jsonl(path: Path, row: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -669,11 +661,11 @@ def compute_agent_score(metrics: Dict[str, Any], tool_metrics: Dict[str, Any]) -
     return round(float(score), 6)
 
 # 获取 thread client，集中封装路径、状态或资源访问逻辑。
-def get_thread_client(api_key_path: Path) -> OpenAI:
+def get_thread_client() -> OpenAI:
     client = getattr(_thread_local, "qwen_client", None)
     if client is None:
         client = OpenAI(
-            api_key=load_api_key(api_key_path),
+            api_key=require_key("QWEN_API_KEY"),
             base_url=QWEN_BASE_URL,
             timeout=JUDGE_REQUEST_TIMEOUT_S,
         )
@@ -734,10 +726,10 @@ def call_judge_once(client: OpenAI, prompt: str) -> str:
     return _extract_llm_content(resp)
 
 # 完成 judge with retry 这个独立处理步骤，主要用于衔接本模块上下游的数据结构。
-def judge_with_retry(api_key_path: Path, prompt: str) -> Tuple[Dict[str, Any], str]:
+def judge_with_retry(prompt: str) -> Tuple[Dict[str, Any], str]:
     last_error: Optional[BaseException] = None
     last_raw = ""
-    client = get_thread_client(api_key_path)
+    client = get_thread_client()
     for attempt in range(1, JUDGE_MAX_RETRIES + 1):
         try:
             raw = call_judge_once(client, prompt)
@@ -756,7 +748,7 @@ def judge_with_retry(api_key_path: Path, prompt: str) -> Tuple[Dict[str, Any], s
 
 
 # 计算相关性或质量分数，为排序、过滤或最终评估提供依据。
-def score_one(row: Dict[str, Any], api_key_path: Path) -> Dict[str, Any]:
+def score_one(row: Dict[str, Any]) -> Dict[str, Any]:
     eval_key = str(row.get("eval_key") or stable_text_key(str(row.get("question") or ""), row.get("expected_tools") or []))
     t0 = time.perf_counter()
     tool_metrics = compute_tool_metrics(row)
@@ -764,7 +756,7 @@ def score_one(row: Dict[str, Any], api_key_path: Path) -> Dict[str, Any]:
     prompt = build_judge_prompt(row, tool_metrics, contexts)
 
     try:
-        judge_obj, raw = judge_with_retry(api_key_path, prompt)
+        judge_obj, raw = judge_with_retry(prompt)
         metrics = judge_obj["metrics"]
         agent_score = compute_agent_score(metrics, tool_metrics)
         return {
@@ -946,7 +938,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Score cached KAIgent answers with rule metrics + Qwen3.5-Plus judge.")
     parser.add_argument("--cache-path", type=str, default=str(DEFAULT_AGENT_GENERATION_CACHE), help="agent_generation_cache.jsonl 路径")
     parser.add_argument("--output-dir", type=str, default=str(DEFAULT_OUTPUT_DIR), help="默认 KAIgent/eval_outputs")
-    parser.add_argument("--api-key-path", type=str, default=str(DEFAULT_QWEN_API_KEY_PATH), help="Qwen_API.txt 路径")
     parser.add_argument("--sample-limit", type=int, default=0, help="只评分前 N 条可用生成缓存；0 表示全量")
     parser.add_argument("--max-workers", type=int, default=JUDGE_MAX_WORKERS, help="judge 并发数")
     parser.add_argument("--retry-failed", action="store_true", default=RETRY_FAILED_SCORE)
@@ -958,7 +949,6 @@ def main() -> None:
     cache_path = Path(args.cache_path).expanduser().resolve()
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    api_key_path = Path(args.api_key_path).expanduser().resolve()
     score_log_path = output_dir / SCORE_LOG_FILENAME
     summary_path = output_dir / SCORE_SUMMARY_FILENAME
 
@@ -978,13 +968,13 @@ def main() -> None:
     print(f"Judge: {JUDGE_MODEL}; max_workers={args.max_workers}")
 
     # 提前检查 API key，避免跑到一半才发现路径错误。
-    _ = load_api_key(api_key_path)
+    require_key("QWEN_API_KEY")
 
     new_rows: List[Dict[str, Any]] = []
     if pending:
         max_workers = max(1, int(args.max_workers or 1))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
-            future_to_row = {ex.submit(score_one, row, api_key_path): row for row in pending}
+            future_to_row = {ex.submit(score_one, row): row for row in pending}
             completed = 0
             for fut in concurrent.futures.as_completed(future_to_row):
                 completed += 1

@@ -28,10 +28,10 @@ from urllib.parse import urlparse
 # 项目根目录与包导入配置
 AGENT_CODE_DIR = Path(__file__).resolve().parent
 KAIGENT_ROOT = AGENT_CODE_DIR.parent if AGENT_CODE_DIR.name.lower() in {"code", "agent"} else AGENT_CODE_DIR
-WORKSPACE_ROOT = KAIGENT_ROOT.parent
-KAISTUDY_ROOT = Path(os.getenv("KAISTUDY_ROOT", str(WORKSPACE_ROOT / "KAIStudy")))
 if str(KAIGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(KAIGENT_ROOT))
+from agent.settings import require_key
+
 try:
     from agent.memory import format_memory_for_prompt, load_memory, update_memory_from_session_async
 except Exception:  # Memory 工具缺失时不影响核心 Agent 运行
@@ -40,22 +40,6 @@ except Exception:  # Memory 工具缺失时不影响核心 Agent 运行
     update_memory_from_session_async = None
 
 # 配置区
-def _runtime_key_file_from_env(env_name: str, fallback_path: str) -> str:
-    """Docker/部署模式下支持通过环境变量传入 API key；未设置时保持原 txt 路径逻辑。"""
-    key_value = os.getenv(env_name, "").strip()
-    if not key_value:
-        return str(fallback_path)
-
-    secret_dir = Path(os.getenv("KAIGENT_RUNTIME_SECRET_DIR", str(KAIGENT_ROOT / ".runtime_secrets")))
-    secret_dir.mkdir(parents=True, exist_ok=True)
-    secret_path = secret_dir / f"{env_name}.txt"
-    secret_path.write_text(key_value, encoding="utf-8")
-    try:
-        secret_path.chmod(0o600)
-    except Exception:
-        pass
-    return str(secret_path)
-
 #  Phoenix Trace 配置
 # 默认关闭；只有 TRACE_ENABLED=true 时才初始化并上报 Trace。
 TRACE_ENABLED = os.getenv("TRACE_ENABLED", "false").lower() == "true"
@@ -219,12 +203,13 @@ SYNTHESIZER_TASK_RESULT_MAX_CHARS = 2600
 SYNTHESIZER_TOTAL_CONTEXT_CHARS = 7000
 
 # RAG / GLM 配置
-RAG_API_KEY_PATH = _runtime_key_file_from_env("GLM_API_KEY", os.getenv("RAG_API_KEY_PATH", str(KAISTUDY_ROOT / "GLM_API.txt")))
+# KAIStudy v2 起改为独立的 MCP 服务，下面的旧检索链路已停用，等接入 MCP 时整体移除。
+RAG_API_KEY_PATH = ""
 RAG_LLM_MODEL = "glm-4.7"
 RAG_EMBEDDING_MODEL = "embedding-3"
-RAG_PERSIST_DIRECTORY = os.getenv("RAG_PERSIST_DIRECTORY", str(KAISTUDY_ROOT / "storage2" / "vector_index2"))
-RAG_JSONL_DATA_DIR = os.getenv("RAG_JSONL_DATA_DIR", str(KAISTUDY_ROOT / "Data2" / "chunk2"))
-RAG_APP_CACHE_DIR = os.getenv("RAG_APP_CACHE_DIR", str(KAISTUDY_ROOT / "app_cache"))
+RAG_PERSIST_DIRECTORY = ""
+RAG_JSONL_DATA_DIR = ""
+RAG_APP_CACHE_DIR = ""
 RAG_USE_RETRIEVAL_DISK_CACHE = True
 
 # 检索参数
@@ -240,7 +225,6 @@ RAG_TOTAL_CONTEXT_CHARS = 8000
 #  Web Search 配置
 # 使用博查 Bocha Web Search API
 BOCHA_API_KEY = os.getenv("BOCHA_API_KEY", "")
-BOCHA_API_KEY_PATH = os.getenv("BOCHA_API_KEY_PATH", str(KAIGENT_ROOT / "Bocha_API.txt"))
 BOCHA_WEB_SEARCH_ENDPOINT = "https://api.bochaai.com/v1/web-search"
 BOCHA_SEARCH_MAX_RESULTS = 5
 BOCHA_SEARCH_TIMEOUT_S = 12
@@ -272,23 +256,13 @@ BOCHA_EXTREME_STALE_WARNING_DAYS = 300
 
 # Paper Search 配置
 # 当前使用 Semantic Scholar API
-S2_API_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY", os.getenv("S2_API_KEY", ""))
-S2_API_KEY_PATH = os.getenv("S2_API_KEY_PATH", str(KAIGENT_ROOT / "SemanticScholar_API.txt"))
+S2_API_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "")
 S2_MAX_PAPERS = 5
 S2_FIELDS = "title,abstract,year,citationCount,authors,venue,url,externalIds,publicationDate"
 S2_TIMEOUT_S = 10
 
-RAG_CODE_DIR = os.getenv("RAG_CODE_DIR", str(KAISTUDY_ROOT))
-
-def sibling_file_path(path: str, filename: str) -> str:
-    if "\\" in path or ":" in path:
-        return str(PureWindowsPath(path).with_name(filename))
-    return str(Path(path).with_name(filename))
-
-AGENT_LLM_API_KEY_PATH = _runtime_key_file_from_env("DEEPSEEK_API_KEY", os.getenv("AGENT_LLM_API_KEY_PATH", str(KAIGENT_ROOT / "DeepSeek_API.txt")))
 
 # 通用工具函数
-
 def _is_windows_style_path(path: str) -> bool:
     return bool(re.match(r"^[A-Za-z]:\\", str(path))) or "\\" in str(path)
 
@@ -320,7 +294,6 @@ def resolve_existing_path(path_value: str, fallback_names: Optional[List[str]] =
         if not name:
             continue
         candidates.extend([
-            KAISTUDY_ROOT / name,
             KAIGENT_ROOT / name,
             AGENT_CODE_DIR / name,
             Path.cwd() / name,
@@ -345,27 +318,7 @@ def resolve_existing_path(path_value: str, fallback_names: Optional[List[str]] =
     return raw
 
 
-def load_api_key(path: str) -> str:
-    resolved = resolve_existing_path(path, must_exist=True)
-    with open(resolved, "r", encoding="utf-8") as f:
-        key = f.read().strip()
-    if not key:
-        raise ValueError(f"API key 文件为空：{resolved}")
-    return key
 
-
-def load_optional_api_key(value: str, path: str, fallback_names: Optional[List[str]] = None) -> str:
-    """优先使用代码顶部直接填写的 key；否则尝试从文件读取；均不存在则返回空字符串。"""
-    direct = str(value or "").strip()
-    if direct:
-        return direct
-    try:
-        resolved = resolve_existing_path(path, fallback_names or [], must_exist=False)
-        if resolved and Path(resolved).exists():
-            return Path(resolved).read_text(encoding="utf-8").strip()
-    except Exception:
-        pass
-    return ""
 
 
 def compact_text(text: Any, max_chars: int = 12000) -> str:
@@ -494,7 +447,7 @@ def call_agent_llm(messages: List[Dict[str, str]], temperature: float = AGENT_TE
     except Exception as exc:
         raise ImportError("缺少 openai 依赖。请先执行：pip install -U openai") from exc
 
-    api_key = load_api_key(AGENT_LLM_API_KEY_PATH)
+    api_key = require_key("DEEPSEEK_API_KEY")
     client = OpenAI(api_key=api_key, base_url=AGENT_LLM_BASE_URL, timeout=AGENT_TIMEOUT_S)
 
     last_error: Optional[BaseException] = None
@@ -519,48 +472,8 @@ def call_agent_llm(messages: List[Dict[str, str]], temperature: float = AGENT_TE
     raise RuntimeError(f"Agent LLM 调用失败：{last_error}")
 
 # RAG 工具区：MCP-style 封装 + 简单 dict 工具注册
-def _ensure_rag_import_path() -> None:
-    candidates: List[Path] = []
-    if RAG_CODE_DIR:
-        candidates.append(Path(RAG_CODE_DIR))
-    candidates.extend([
-        KAISTUDY_ROOT,
-        KAISTUDY_ROOT / "RAG_code",
-        KAISTUDY_ROOT / "Code",
-        KAISTUDY_ROOT / "Code" / "build_RAG",
-        AGENT_CODE_DIR,
-        Path.cwd(),
-    ])
-    for p in candidates:
-        try:
-            if p.exists() and str(p) not in sys.path:
-                sys.path.insert(0, str(p))
-        except Exception:
-            continue
-
-
 def _import_rag_modules() -> Tuple[Any, Any, Any]:
-    _ensure_rag_import_path()
-    try:
-        from zhipuai import ZhipuAI as NativeZhipuAI
-    except Exception as exc:
-        raise ImportError("缺少 zhipuai 依赖。请先执行：pip install -U zhipuai") from exc
-
-    try:
-        from rag import core
-        from rag import vector_store as qdrant_backend
-        return core, qdrant_backend, NativeZhipuAI
-    except Exception as new_exc:
-        try:
-            import rag_core as core
-            import qdrant_backend
-            return core, qdrant_backend, NativeZhipuAI
-        except Exception as legacy_exc:
-            raise ImportError(
-                "无法导入 KAIStudy RAG 模块。请确认 KAISTUDY_ROOT/RAG_CODE_DIR 指向 KAIStudy 项目根目录，"
-                "或指向包含 rag_core.py 与 qdrant_backend.py 的旧版目录。"
-            ) from legacy_exc
-
+    raise ImportError("知识库检索暂不可用：KAIStudy 已改为 MCP 服务，KAIgent 还没有接入")
 
 
 def _path_debug_info(path_value: Any) -> Dict[str, Any]:
@@ -659,7 +572,7 @@ class RagRuntime:
             )
 
             stage_t0 = self._mark_load_stage("load_api_key_start", load_t0)
-            api_key = load_api_key(api_key_path)
+            api_key = require_key("GLM_API_KEY")
             stage_t0 = self._mark_load_stage("load_api_key_done", load_t0, stage_t0, api_key_path=api_key_path, api_key_chars=len(api_key or ""))
 
             stage_t0 = self._mark_load_stage("init_zhipu_client_start", load_t0)
@@ -1798,11 +1711,10 @@ def web_search_tool(query: str) -> str:
     if not query:
         return "错误：web_search 的 query 不能为空。"
 
-    api_key = load_optional_api_key(BOCHA_API_KEY, BOCHA_API_KEY_PATH, ["Bocha_API.txt", "BOCHA_API.txt"])
+    api_key = BOCHA_API_KEY
     if not api_key:
         return (
-            "Web Search 工具未配置：请在 KAIgent/Bocha_API.txt 写入博查 Bocha API key，"
-            "或在 agent_core.py 顶部直接设置 BOCHA_API_KEY。"
+            "Web Search 工具未配置：请在 KAIgent/.env 中填写 BOCHA_API_KEY。"
         )
 
     freshness_sensitive = is_freshness_sensitive_query(query)
@@ -1973,12 +1885,8 @@ def web_search_tool(query: str) -> str:
 # Paper Search 工具：Semantic Scholar API
 def load_semantic_scholar_api_key() -> Tuple[str, str]:
     """读取 Semantic Scholar API key；没有 key 也允许调用公开限流版本。"""
-    key = load_optional_api_key(
-        S2_API_KEY,
-        S2_API_KEY_PATH,
-        ["SemanticScholar_API.txt", "Semantic_Scholar_API.txt", "S2_API.txt", "SemanticScholar_API_key.txt"],
-    ).strip()
-    return key, ("file_or_direct" if key else "no_key_public_rate_limit")
+    key = S2_API_KEY.strip()
+    return key, ("env" if key else "no_key_public_rate_limit")
 
 
 def _chinese_char_ratio(text: str) -> float:
@@ -2171,9 +2079,9 @@ def paper_search_tool(query: str) -> str:
     if resp.status_code != 200:
         detail = compact_text(resp.text, 800)
         if resp.status_code in (401, 403):
-            return f"Semantic Scholar Paper Search 认证失败：HTTP {resp.status_code}。请检查 SemanticScholar_API.txt。\n返回片段：{detail}"
+            return f"Semantic Scholar Paper Search 认证失败：HTTP {resp.status_code}。请检查 .env 中的 SEMANTIC_SCHOLAR_API_KEY。\n返回片段：{detail}"
         if resp.status_code == 429:
-            return f"Semantic Scholar Paper Search 触发限流：HTTP 429。可稍后重试，或在 KAIgent/SemanticScholar_API.txt 添加 API key。\n返回片段：{detail}"
+            return f"Semantic Scholar Paper Search 触发限流：HTTP 429。可稍后重试，或在 .env 中填写 SEMANTIC_SCHOLAR_API_KEY。\n返回片段：{detail}"
         return f"Semantic Scholar Paper Search 失败：HTTP {resp.status_code}；耗时={elapsed_s}s。\n返回片段：{detail}"
 
     try:

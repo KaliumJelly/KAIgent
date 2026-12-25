@@ -86,7 +86,7 @@ flowchart LR
 - **多工具 Researcher**：集成 `rag_search`、`web_search`、`paper_search`，分别对应本地知识库、联网搜索和学术论文检索。
 - **长期 Memory**：在本地维护轻量长期记忆，用于记录学习偏好、项目上下文和历史会话摘要。
 - **FastAPI HTTP 服务**：支持通过 API 调用 Agent，便于后续接入前端、自动化脚本或第三方服务。
-- **Docker 部署**：提供 `Dockerfile` 和 `docker-compose.yml`，支持容器化运行，同时通过 volume 挂载本地 key 文件、KAIStudy 代码和 RAG 数据。
+- **Docker 部署**：提供 `Dockerfile` 和 `docker-compose.yml`，支持容器化运行。
 - **Phoenix Trace 可观测性**：通过 OpenTelemetry 将 planner、tool call、synthesizer 等关键步骤上报到 Phoenix，便于分析耗时、工具调用和失败原因。
 - **KAIStudy 集成**：复用 KAIStudy 的 Dense + BM25 + Exact Match 多路召回链路，将本地学习资料接入 Agent 系统。
 
@@ -114,7 +114,7 @@ flowchart LR
       <td rowspan="2">本地 RAG 工具</td>
       <td align="right">RRF Recall@4</td>
       <td align="right"><strong>0.825</strong></td>
-      <td>KAIStudy 多路召回经 RRF Fusion 后的 Top-4 证据命中率。</td>
+      <td>KAIStudy v1 的 Top-4 文件级命中率（召回到正确文件即算命中）。</td>
     </tr>
     <tr>
       <td align="right">Faithfulness</td>
@@ -167,30 +167,12 @@ KAIgent/
 ├── app.py                        # Streamlit 前端入口
 ├── Dockerfile
 ├── docker-compose.yml
-├── requirements.txt
-├── requirements_lock.txt
+├── pyproject.toml
+├── uv.lock
 ├── .env.example
 ├── .gitignore
 └── README.md
 ```
-
----
-
-## 依赖文件说明
-
-| 文件 | 用途 |
-|---|---|
-| `requirements_lock.txt` | 锁定依赖版本，推荐用于本地复现、Docker 构建和正式部署。 |
-| `requirements.txt` | 简化依赖列表，适合开发阶段查看核心依赖或重新生成 lock 文件。 |
-
-一般情况下，优先使用：
-
-```bash
-python -m pip install -r requirements_lock.txt
-```
-
-如果需要手动升级依赖，可以先修改 `requirements.txt`，再重新生成或更新 `requirements_lock.txt`。
-
 
 ---
 
@@ -215,67 +197,30 @@ git clone https://github.com/KaliumJelly/KAIgent.git
 cd KAIgent
 ```
 
-### 2. 创建 Python 环境
+### 2. 安装依赖
 
-Windows PowerShell：
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements_lock.txt
-```
-
-macOS / Linux：
+需要先安装 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements_lock.txt
+uv sync
 ```
 
-### 3. 准备 API Key 文件
-
-默认情况下，KAIgent 通过本地 txt 文件读取业务 API key。请在项目根目录或对应挂载目录中准备：
-
-```text
-DeepSeek_API.txt
-Bocha_API.txt
-SemanticScholar_API.txt    # 可选
-```
-
-如果使用 `rag_search`，还需要准备 KAIStudy 项目的 GLM key：
-
-```text
-KAIStudy/GLM_API.txt
-```
-
-
-### 4. 配置 `.env`
-
-复制模板：
+### 3. 配置 `.env`
 
 ```bash
 cp .env.example .env
 ```
 
-配置示例：
+填写 `DEEPSEEK_API_KEY` 和 `BOCHA_API_KEY`，其他项见文件中的注释。
 
-```env
-KAIGENT_API_KEY=123
-KAISTUDY_ROOT_HOST=../KAIStudy
-RAG_CODE_HOST=../KAIStudy
-TRACE_ENABLED=false
-PHOENIX_ENDPOINT=http://localhost:6006/v1/traces
-```
+> `rag_search` 目前不可用：KAIStudy 已改为独立的 MCP 服务，KAIgent 还没有接入。
 
 ---
 
 ## 使用 Streamlit 运行
 
 ```bash
-streamlit run app.py
+uv run streamlit run app.py
 ```
 
 Streamlit 前端适合本地交互式调试，可以直接查看对话结果、RAG 状态、Memory 状态和最近一轮 Thought / Action / Observation。
@@ -294,7 +239,7 @@ Streamlit 前端适合本地交互式调试，可以直接查看对话结果、R
 启动服务：
 
 ```bash
-uvicorn api.server:app --host 0.0.0.0 --port 8000
+uv run uvicorn api.server:app --host 0.0.0.0 --port 8000
 ```
 
 健康检查：
@@ -327,48 +272,14 @@ FastAPI 服务层适合后续接入 Web 前端、自动化脚本或第三方系�
 
 ## Docker 部署
 
-KAIgent 提供 Docker Compose 部署方式。默认假设 KAIgent 和 KAIStudy 是并列目录：
-
-```text
-workspace/
-├── KAIgent/
-└── KAIStudy/
-```
-
-如果只使用 `web_search`、`paper_search` 或 direct answer，KAIStudy 数据不是强依赖；如果启用 `rag_search`，需要确保 KAIStudy 已完成本地知识库构建，并存在可用的 Qdrant 索引和 chunk 数据。
-
-Docker 构建默认使用 `requirements_lock.txt` 安装依赖，以保证容器环境和本地验收环境尽可能一致。
-
-启动：
-
 ```bash
 docker compose up -d --build
-```
-
-查看状态：
-
-```bash
-docker compose ps
-```
-
-查看日志：
-
-```bash
-docker compose logs --tail=100 kaigent
-```
-
-健康检查：
-
-```bash
 curl http://localhost:8000/health
-```
-
-停止服务：
-
-```bash
+docker compose logs --tail=100 kaigent
 docker compose down
 ```
 
+容器从 `.env` 读取配置，日志和 Memory 保存在宿主机的 `logs/` 和 `cache/`。
 
 ---
 
