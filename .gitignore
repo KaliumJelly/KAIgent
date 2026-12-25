@@ -2,7 +2,7 @@
 .env
 *_API.txt
 *_api.txt
-.runtime_secrets/
+.venv/
 
 # Python
 __pycache__/

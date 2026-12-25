@@ -11,27 +11,28 @@ import hashlib
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
-import traceback
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from zhipuai import ZhipuAI
+from openai import OpenAI
 
 
 # 默认路径与模型配置
 AGENT_CODE_DIR = Path(__file__).resolve().parent
 KAIGENT_ROOT = AGENT_CODE_DIR.parent if AGENT_CODE_DIR.name.lower() in {"code", "evaluation"} else AGENT_CODE_DIR
 WORKSPACE_ROOT = KAIGENT_ROOT.parent
-KAISTUDY_ROOT = Path(os.environ.get("KAISTUDY_ROOT") or str(WORKSPACE_ROOT / "KAIStudy"))
+if str(KAIGENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(KAIGENT_ROOT))
+from agent.settings import require_key
 
-DEFAULT_API_KEY_PATH = os.environ.get("GLM_API_KEY_PATH") or os.environ.get("RAG_API_KEY_PATH") or str(KAISTUDY_ROOT / "GLM_API.txt")
-DEFAULT_JSONL_DATA_DIR = os.environ.get("RAG_JSONL_DATA_DIR") or os.environ.get("KAISTUDY_JSONL_DATA_DIR") or str(KAISTUDY_ROOT / "Data2" / "chunk2")
+DEFAULT_JSONL_DATA_DIR = os.environ.get("KAISTUDY_CHUNKS_DIR") or str(WORKSPACE_ROOT / "KAIStudy" / "data" / "chunks")
 DEFAULT_OUTPUT_DIR = os.environ.get("KAIGENT_EVAL_OUTPUT_DIR") or str(KAIGENT_ROOT / "eval_outputs")
 
 OUTPUT_DATASET_FILENAME = "agent_eval_dataset_candidates.json"
@@ -53,6 +54,7 @@ AGENT_QUESTION_TYPE_RATIO = {
 }
 
 # RAG 题集生成逻辑
+GLM_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 FAST_MODEL_NAME = "glm-4.5-air"
 STRONG_MODEL_NAME = "glm-4.7"
 
@@ -191,13 +193,6 @@ def stable_id(text: str, prefix: str = "agent_eval") -> str:
 
 
 # 读取 api key 所需的数据或配置，并处理缺失/空文件等边界情况。
-def load_api_key(path: str) -> str:
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"找不到 GLM API Key 文件：{path}")
-    return p.read_text(encoding="utf-8").strip()
-
-
 # 标准化 space，让后续检索、评估或写盘逻辑使用统一字段。
 def normalize_space(text: str) -> str:
     text = str(text or "").replace("\x00", " ")
@@ -753,7 +748,7 @@ def build_multi_tool_prompt(topic_chunks: Sequence[Dict[str, Any]], batch_size: 
 
 # GLM 调用与 JSON repair
 # 调用外部模型或服务完成 llm raw，并集中处理返回结构。
-def call_llm_raw(client: ZhipuAI, model: str, prompt: str, temperature: float) -> str:
+def call_llm_raw(client: OpenAI, model: str, prompt: str, temperature: float) -> str:
     resp = client.chat.completions.create(
         model=model,
         messages=[{"role": "user", "content": prompt}],
@@ -763,7 +758,7 @@ def call_llm_raw(client: ZhipuAI, model: str, prompt: str, temperature: float) -
 
 
 # 完成 repair json with fast model 这个独立处理步骤，主要用于衔接本模块上下游的数据结构。
-def repair_json_with_fast_model(client: ZhipuAI, raw_text: str) -> Optional[Any]:
+def repair_json_with_fast_model(client: OpenAI, raw_text: str) -> Optional[Any]:
     raw_text = str(raw_text or "")[:5000]
     prompt = f"""
 下面是一个模型输出，里面应该包含 Agent 评估题 JSON，但可能格式不合法。
@@ -785,7 +780,7 @@ def repair_json_with_fast_model(client: ZhipuAI, raw_text: str) -> Optional[Any]
 
 
 # 调用外部模型或服务完成 llm items，并集中处理返回结构。
-def call_llm_items(client: ZhipuAI, prompt: str, model: str, temperature: float) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+def call_llm_items(client: OpenAI, prompt: str, model: str, temperature: float) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
     last_error = None
     raw_text = ""
     for attempt in range(1, MAX_API_RETRIES + 1):
@@ -1066,7 +1061,7 @@ def run_rag_generation_task(api_key: str, task: Dict[str, Any]) -> Dict[str, Any
     batch_size = int(task.get("batch_size", 1))
     model = choose_model_for_rag_type(rag_qtype)
     temperature = 0.28 if model == FAST_MODEL_NAME else 0.42
-    client = ZhipuAI(api_key=api_key)
+    client = OpenAI(api_key=api_key, base_url=GLM_BASE_URL)
     prompt = build_rag_prompt(rag_qtype, chunk, second_chunk, batch_size=batch_size)
     t0 = time.perf_counter()
     items, used_model, error = call_llm_items(client, prompt, model=model, temperature=temperature)
@@ -1092,7 +1087,7 @@ def run_agent_generation_task(api_key: str, task: Dict[str, Any]) -> Dict[str, A
     # 其它题型不是严格 RAG 标准答案生成，统一用快模型减少成本；多工具稍复杂，用强模型。
     model = STRONG_MODEL_NAME if question_type == "multi_tool" else FAST_MODEL_NAME
     temperature = 0.35 if model == FAST_MODEL_NAME else 0.42
-    client = ZhipuAI(api_key=api_key)
+    client = OpenAI(api_key=api_key, base_url=GLM_BASE_URL)
     prompt = task["prompt"]
     t0 = time.perf_counter()
     items, used_model, error = call_llm_items(client, prompt, model=model, temperature=temperature)
@@ -1261,7 +1256,6 @@ def append_failed_task(failed_log_path: Path, result_or_task: Dict[str, Any], re
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate candidate dataset for KAIgent Agent evaluation.")
     parser.add_argument("--target-size", type=int, default=DEFAULT_TARGET_SIZE, help="候选题总数，默认 80。")
-    parser.add_argument("--api-key-path", default=DEFAULT_API_KEY_PATH, help="GLM_API.txt 路径。")
     parser.add_argument("--jsonl-data-dir", default=DEFAULT_JSONL_DATA_DIR, help="KAIStudy chunk jsonl 目录。")
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR, help="输出目录，默认 KAIgent/eval_outputs。")
     parser.add_argument("--seed", type=int, default=RANDOM_SEED)
@@ -1286,14 +1280,13 @@ def main() -> None:
 
     log("=" * 80)
     log("KAIgent Agent 评估候选题集生成")
-    log(f"GLM key:       {args.api_key_path}")
     log(f"chunk dir:     {args.jsonl_data_dir}")
     log(f"output dir:    {output_dir}")
     log(f"target size:   {args.target_size}")
     log(f"RAG 模型策略:  简单题={FAST_MODEL_NAME}，复杂题={STRONG_MODEL_NAME}")
     log("=" * 80)
 
-    api_key = load_api_key(args.api_key_path)
+    api_key = require_key("GLM_API_KEY")
 
     samples: List[Dict[str, Any]] = []
     if args.resume and dataset_path.exists():
