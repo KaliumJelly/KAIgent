@@ -21,11 +21,16 @@ async def web_open(url: str, start: int = 0) -> str:
     text = await _read(url)
     if not text:
         return "页面打开了，但没有取到正文，可能需要登录或由脚本加载。可以换一个网址。"
+    return read_part(text, start, "正文")
+
+
+def read_part(text: str, start: int, label: str) -> str:
+    """长内容分段返回，并说明读到了哪里。"""
     part = text[start : start + PAGE_CHARS]
     end = start + len(part)
     if not part:
-        return f"start 超出范围，正文共 {len(text)} 字。"
-    note = f"\n\n[正文共 {len(text)} 字，这里是第 {start}–{end} 字"
+        return f"start 超出范围，{label}共 {len(text)} 字符。"
+    note = f"\n\n[{label}共 {len(text)} 字符，这里是第 {start}–{end} 字符"
     return part + note + (f"，往后读用 start={end}]" if end < len(text) else "]")
 
 

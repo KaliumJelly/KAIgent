@@ -37,7 +37,7 @@ def test_long_pages_say_how_to_read_on(site, monkeypatch):
     monkeypatch.setattr(page, "PAGE_CHARS", 4)
     site({"https://1.1.1.1/a": httpx.Response(200, text="一二三四五六")})
     first = open_page("https://1.1.1.1/a")
-    assert first.startswith("一二三四\n") and "共 6 字" in first and "start=4" in first
+    assert first.startswith("一二三四\n") and "共 6 字符" in first and "start=4" in first
     second = open_page("https://1.1.1.1/a", 4)
     assert second.startswith("五六\n") and "start=" not in second
     assert "超出范围" in open_page("https://1.1.1.1/a", 9)

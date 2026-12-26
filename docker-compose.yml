@@ -6,5 +6,5 @@ services:
     env_file:
       - .env
     environment:
-      - CMDC_API
+      - DS_API
     restart: unless-stopped
