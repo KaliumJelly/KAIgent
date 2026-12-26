@@ -86,7 +86,7 @@ flowchart LR
 - **Multi-tool Researcher**: integrates `rag_search`, `web_search`, and `paper_search` for local knowledge retrieval, web search, and academic paper discovery.
 - **Persistent Memory**: maintains lightweight local long-term memory for learning preferences, project context, and session summaries.
 - **FastAPI HTTP service**: exposes the Agent as an API for future web frontends, automation scripts, or third-party integrations.
-- **Docker deployment**: provides `Dockerfile` and `docker-compose.yml`, with local key files, KAIStudy code, and RAG data mounted through volumes.
+- **Docker deployment**: provides `Dockerfile` and `docker-compose.yml`.
 - **Phoenix Trace observability**: reports key execution stages to Phoenix through OpenTelemetry, making it easier to inspect latency, tool calls, and failures.
 - **KAIStudy integration**: reuses KAIStudy's Dense + BM25 + Exact Match retrieval pipeline as the local RAG tool.
 
@@ -114,7 +114,7 @@ flowchart LR
       <td rowspan="2">Local RAG Tool</td>
       <td align="right">RRF Recall@4</td>
       <td align="right"><strong>0.825</strong></td>
-      <td>Top-4 evidence recall after KAIStudy's multi-route retrieval and RRF Fusion.</td>
+      <td>KAIStudy v1 Top-4 file-level hit rate (any chunk from the right file counts).</td>
     </tr>
     <tr>
       <td align="right">Faithfulness</td>
@@ -167,30 +167,12 @@ KAIgent/
 ├── app.py                        # Streamlit frontend entrypoint
 ├── Dockerfile
 ├── docker-compose.yml
-├── requirements.txt
-├── requirements_lock.txt
+├── pyproject.toml
+├── uv.lock
 ├── .env.example
 ├── .gitignore
 └── README.md
 ```
-
----
-
-## Dependency Files
-
-| File | Purpose |
-|---|---|
-| `requirements_lock.txt` | Locked dependency versions, recommended for local reproduction, Docker builds, and deployment. |
-| `requirements.txt` | A simplified dependency list for reviewing core dependencies or regenerating the lock file. |
-
-In most cases, install dependencies with:
-
-```bash
-python -m pip install -r requirements_lock.txt
-```
-
-If dependencies need to be upgraded manually, update `requirements.txt` first, then regenerate or update `requirements_lock.txt`.
-
 
 ---
 
@@ -215,67 +197,30 @@ git clone https://github.com/KaliumJelly/KAIgent.git
 cd KAIgent
 ```
 
-### 2. Create a Python environment
+### 2. Install dependencies
 
-Windows PowerShell:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements_lock.txt
-```
-
-macOS / Linux:
+Install [uv](https://docs.astral.sh/uv/) first.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements_lock.txt
+uv sync
 ```
 
-### 3. Prepare API key files
-
-By default, KAIgent reads business API keys from local txt files. Prepare the following files in the project root or mounted key directory:
-
-```text
-DeepSeek_API.txt
-Bocha_API.txt
-SemanticScholar_API.txt    # optional
-```
-
-If `rag_search` is enabled, KAIStudy also needs a GLM key file:
-
-```text
-KAIStudy/GLM_API.txt
-```
-
-
-### 4. Configure `.env`
-
-Copy the template:
+### 3. Configure `.env`
 
 ```bash
 cp .env.example .env
 ```
 
-Configuration example:
+Fill in `DEEPSEEK_API_KEY` and `BOCHA_API_KEY`. The other settings are described in the file.
 
-```env
-KAIGENT_API_KEY=123
-KAISTUDY_ROOT_HOST=../KAIStudy
-RAG_CODE_HOST=../KAIStudy
-TRACE_ENABLED=false
-PHOENIX_ENDPOINT=http://localhost:6006/v1/traces
-```
+> `rag_search` is currently unavailable: KAIStudy is now a standalone MCP server and KAIgent does not connect to it yet.
 
 ---
 
 ## Run with Streamlit
 
 ```bash
-streamlit run app.py
+uv run streamlit run app.py
 ```
 
 The Streamlit frontend is useful for local interactive debugging. It displays chat output, RAG status, Memory status, and the latest Thought / Action / Observation trace.
@@ -294,7 +239,7 @@ The Streamlit frontend is useful for local interactive debugging. It displays ch
 Start the service:
 
 ```bash
-uvicorn api.server:app --host 0.0.0.0 --port 8000
+uv run uvicorn api.server:app --host 0.0.0.0 --port 8000
 ```
 
 Health check:
@@ -327,48 +272,14 @@ The FastAPI layer is designed for future web frontends, automation scripts, and 
 
 ## Docker Deployment
 
-KAIgent provides Docker Compose deployment. By default, KAIgent and KAIStudy are expected to be sibling projects:
-
-```text
-workspace/
-├── KAIgent/
-└── KAIStudy/
-```
-
-If only `web_search`, `paper_search`, or direct answer is used, KAIStudy data is not a hard dependency. If `rag_search` is enabled, make sure KAIStudy has already built a usable local knowledge base with Qdrant indexes and chunk data.
-
-Docker builds install dependencies from `requirements_lock.txt` by default, keeping the container environment consistent with the validated local environment.
-
-Start the service:
-
 ```bash
 docker compose up -d --build
-```
-
-Check service status:
-
-```bash
-docker compose ps
-```
-
-View logs:
-
-```bash
-docker compose logs --tail=100 kaigent
-```
-
-Health check:
-
-```bash
 curl http://localhost:8000/health
-```
-
-Stop the service:
-
-```bash
+docker compose logs --tail=100 kaigent
 docker compose down
 ```
 
+The container reads its settings from `.env`. Logs and memory are kept in `logs/` and `cache/` on the host.
 
 ---
 
