@@ -1,208 +1,174 @@
-"""KAIgent FastAPI HTTP 接口封装"""
+"""HTTP 接口：同步查询、流式查询、异步查询和健康检查。"""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-API_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = API_DIR.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 import asyncio
+import json
 import logging
 import os
-import time
+import secrets
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from logging.handlers import RotatingFileHandler
-from typing import Any, Dict, Literal, Optional
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, StringConstraints
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
-from agent import settings  # noqa: F401  加载 .env
-from agent.core import run_agent
+from agent import settings
+from agent.loop import Event, Message, run_agent
+from agent.toolbox import open_toolbox
 
-# 配置区
-API_HOST = "0.0.0.0"
-API_PORT = 8000
-API_KEY = os.getenv("KAIGENT_API_KEY", "")
+logger = logging.getLogger("kaigent.api")
+
 RATE_LIMIT = "10/minute"
-TASK_STORE: Dict[str, Dict[str, Any]] = {}
+# 会话和任务只保存在内存里，超过数量后丢弃最久没用的。
+MAX_KEPT = 1000
 
-# run_agent 是同步阻塞函数：LLM 调用 / MCP 工具调用 / 网络 IO 都放到线程池执行，避免阻塞 event loop。
-_executor = ThreadPoolExecutor(max_workers=4)
 
-# 日志：写入 KAIgent/logs/api.log
-LOG_DIR = PROJECT_ROOT / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-API_LOG_PATH = LOG_DIR / "api.log"
+@dataclass
+class Session:
+    messages: list[Message] = field(default_factory=list)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-logger = logging.getLogger("kaigent_api")
-logger.setLevel(logging.INFO)
-logger.propagate = False
-if not logger.handlers:
-    file_handler = RotatingFileHandler(
-        API_LOG_PATH,
-        maxBytes=10 * 1024 * 1024,
-        backupCount=3,
-        encoding="utf-8",
-    )
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-    )
-    logger.addHandler(file_handler)
 
-# 限流
+SESSIONS: OrderedDict[str, Session] = OrderedDict()
+TASKS: OrderedDict[str, asyncio.Task[dict[str, Any]]] = OrderedDict()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    settings.require_key(settings.MODEL_KEY)  # 缺 key 时启动就报错，不等到第一个请求
+    app.state.toolbox = open_toolbox()
+    await app.state.toolbox.schemas()  # 先连好知识库，第一个请求不用等；连不上时只记录警告
+    yield
+    await app.state.toolbox.close()
+
+
 limiter = Limiter(key_func=get_remote_address)
-
-app = FastAPI(
-    title="KAIgent API",
-    description="HTTP API wrapper for KAIgent agent.core.run_agent().",
-    version="1.0.0",
-)
+app = FastAPI(title="KAIgent API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
-app.add_exception_handler(
-    RateLimitExceeded,
-    lambda request, exc: JSONResponse(
-        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        content={"error": "Rate limit exceeded", "detail": str(exc)},
-    ),
-)
-app.add_middleware(SlowAPIMiddleware)
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(status_code=429, content={"error": "请求太频繁", "detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def unexpected(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("请求失败：%s %s", request.method, request.url.path, exc_info=exc)
+    return JSONResponse(status_code=500, content={"error": "内部错误", "detail": type(exc).__name__})
 
 
 class QueryRequest(BaseModel):
-    question: str = Field(..., description="用户问题")
-    session_id: str = Field(default="default", description="调用方维护的会话 ID；API 层暂不保存历史")
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    # 不填就开始新会话；带上返回的 session_id 可以接着问。
+    session_id: str | None = None
 
 
 class QueryResponse(BaseModel):
     answer: str
+    session_id: str
+    stop_reason: str
     elapsed_s: float
 
 
-class AsyncQueryResponse(BaseModel):
-    task_id: str
+def check_api_key(x_api_key: Annotated[str, Header()] = "") -> None:
+    """KAIGENT_API_KEY 为空时不校验，方便本地使用。"""
+    expected = os.getenv("KAIGENT_API_KEY", "")
+    if expected and not secrets.compare_digest(x_api_key.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="X-API-Key 不正确")
 
 
-class TaskResultResponse(BaseModel):
-    status: Literal["pending", "done", "error"]
-    result: Optional[Dict[str, Any]] = None
+def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
+    store[key] = value
+    store.move_to_end(key)
+    if len(store) > MAX_KEPT:
+        store.popitem(last=False)
 
 
-async def verify_api_key(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")) -> None:
-    """校验 X-API-Key。API_KEY 为空时跳过校验，便于本地开发。"""
-    if not API_KEY:
-        return
-    if x_api_key != API_KEY:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing X-API-Key",
-        )
-
-
-def _validate_question(question: str) -> str:
-    question = (question or "").strip()
-    if not question:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="question 不能为空",
-        )
-    return question
-
-
-async def run_agent_in_thread(question: str, chat_history: list) -> tuple:
-    """在线程池中执行同步 run_agent，避免阻塞 FastAPI event loop。"""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_executor, run_agent, question, chat_history)
-
-
-async def _execute_query(question: str) -> Dict[str, Any]:
-    """执行一次 Agent 查询。API 层不维护历史，每次传空 chat_history。"""
-    started_at = time.perf_counter()
-    final_answer, _updated_history = await run_agent_in_thread(question, [])
-    elapsed_s = round(time.perf_counter() - started_at, 3)
-    return {"answer": final_answer, "elapsed_s": elapsed_s}
-
-
-async def _run_async_task(task_id: str, question: str) -> None:
-    TASK_STORE[task_id] = {"status": "pending", "result": None}
-    try:
-        result = await _execute_query(question)
-        TASK_STORE[task_id] = {"status": "done", "result": result}
-    except Exception as exc:
-        logger.exception("Async task failed: task_id=%s", task_id)
-        TASK_STORE[task_id] = {
-            "status": "error",
-            "result": {"error": "Internal error", "detail": str(exc)},
-        }
-
-
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """全局异常处理：记录日志，并返回统一 JSON 格式。"""
-    logger.exception("Unhandled exception: %s %s", request.method, request.url.path)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"error": "Internal error", "detail": str(exc)},
-    )
+async def _answer(
+    question: str, session_id: str | None, on_event: Callable[[Event], None] = lambda event: None
+) -> dict[str, Any]:
+    session_id = session_id or uuid.uuid4().hex
+    session = SESSIONS.get(session_id) or Session()
+    _keep(SESSIONS, session_id, session)
+    # 同一会话的问题按顺序处理，不同会话互不等待。
+    async with session.lock:
+        run = await run_agent(question, app.state.toolbox, session.messages, on_event)
+        session.messages = run.messages
+    return {
+        "answer": run.answer,
+        "session_id": session_id,
+        "stop_reason": run.stop_reason,
+        "elapsed_s": run.elapsed_s,
+    }
 
 
 @app.get("/health")
-async def health() -> Dict[str, str]:
-    """健康检查端点，不需要鉴权。"""
+async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/query", response_model=QueryResponse)
+@app.post("/query", response_model=QueryResponse, dependencies=[Depends(check_api_key)])
 @limiter.limit(RATE_LIMIT)
-async def query(
-    request: Request,
-    payload: QueryRequest,
-    _: None = Depends(verify_api_key),
-) -> Dict[str, Any]:
-    """同步查询：等待 Agent 完整执行后返回结果，适合本地测试。"""
-    question = _validate_question(payload.question)
-    logger.info("Received sync query: session_id=%s", payload.session_id)
-    return await _execute_query(question)
+async def query(request: Request, payload: QueryRequest) -> dict[str, Any]:
+    """等 Agent 运行完再返回。"""
+    return await _answer(payload.question, payload.session_id)
 
 
-@app.post("/query/async", response_model=AsyncQueryResponse)
+async def _events(question: str, session_id: str | None) -> AsyncGenerator[str, None]:
+    """依次发送 text、tool 事件，最后是 done 或 error。客户端断开时停止运行。"""
+    queue: asyncio.Queue[Event | None] = asyncio.Queue()
+    task = asyncio.create_task(_answer(question, session_id, queue.put_nowait))
+    task.add_done_callback(lambda _: queue.put_nowait(None))
+
+    def line(event: Event) -> str:
+        return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    try:
+        while (event := await queue.get()) is not None:
+            yield line(event)
+        if error := task.exception():
+            logger.error("流式查询失败", exc_info=error)
+            yield line({"type": "error", "detail": type(error).__name__})
+        else:
+            yield line({"type": "done", **task.result()})
+    finally:
+        task.cancel()
+
+
+@app.post("/query/stream", dependencies=[Depends(check_api_key)])
 @limiter.limit(RATE_LIMIT)
-async def query_async(
-    request: Request,
-    payload: QueryRequest,
-    _: None = Depends(verify_api_key),
-) -> Dict[str, str]:
-    """异步查询：立即返回 task_id，后台执行 Agent。"""
-    question = _validate_question(payload.question)
-    task_id = str(uuid.uuid4())
-    TASK_STORE[task_id] = {"status": "pending", "result": None}
-    logger.info("Received async query: task_id=%s session_id=%s", task_id, payload.session_id)
-    asyncio.create_task(_run_async_task(task_id, question))
+async def query_stream(request: Request, payload: QueryRequest) -> StreamingResponse:
+    """用 SSE 实时返回工具调用和正文。"""
+    events = _events(payload.question, payload.session_id)
+    return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/query/async", dependencies=[Depends(check_api_key)])
+@limiter.limit(RATE_LIMIT)
+async def query_async(request: Request, payload: QueryRequest) -> dict[str, str]:
+    """立即返回 task_id，在后台运行 Agent。"""
+    task_id = uuid.uuid4().hex
+    _keep(TASKS, task_id, asyncio.create_task(_answer(payload.question, payload.session_id)))
     return {"task_id": task_id}
 
 
-@app.get("/query/result/{task_id}", response_model=TaskResultResponse)
-async def query_result(
-    task_id: str,
-    _: None = Depends(verify_api_key),
-) -> Dict[str, Any]:
-    """查询异步任务结果。"""
-    task = TASK_STORE.get(task_id)
+@app.get("/query/result/{task_id}", dependencies=[Depends(check_api_key)])
+async def query_result(task_id: str) -> dict[str, Any]:
+    task = TASKS.get(task_id)
     if task is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_id 不存在")
-    return task
-
-
-@app.on_event("shutdown")
-def shutdown_executor() -> None:
-    """关闭线程池。"""
-    _executor.shutdown(wait=False, cancel_futures=True)
+        raise HTTPException(status_code=404, detail="没有这个 task_id")
+    if not task.done():
+        return {"status": "pending"}
+    if task.cancelled() or (error := task.exception()):
+        logger.error("后台任务失败：%s", task_id, exc_info=None if task.cancelled() else error)
+        return {"status": "error", "detail": "Cancelled" if task.cancelled() else type(error).__name__}
+    return {"status": "done", "result": task.result()}
