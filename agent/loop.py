@@ -1,0 +1,206 @@
+"""Agent 循环：模型自己决定调用工具还是直接回答，不再调用工具时，那段文字就是答案。"""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cache
+from typing import Any
+
+from openai import AsyncOpenAI
+
+from agent import settings
+from agent.toolbox import Toolbox
+from agent.trace import span
+
+SYSTEM_PROMPT = """\
+你是 KAIgent，一个学习与研究助手，帮用户查资料、回答问题。
+
+- 闲聊，以及关于你自己或当前对话的问题，直接回答；其他问题先查再答。
+- 机器学习、深度学习、大模型的概念和原理，优先查知识库；版本、价格、新闻这类会变化的信息用 web_search，摘要里没有答案时用 web_open 打开官方页面；找论文用 paper_search。
+- 问题包含几个方面时，先列出要查什么，再逐项查，并根据查到的内容调整。
+- 查到的内容不够时，换个说法或换个工具再查，不要重复同样的查询。
+- 回答以查到的内容为依据，并注明出处。查不到的直接说明，不要编造；问题的前提有误时，先指出来。
+- 先给结论，再展开。使用用户提问的语言。
+"""
+
+LIMIT_NOTICE = "已经达到本次运行的上限，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。"
+
+Message = dict[str, Any]
+# 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具。
+# 正文后面又出现 tool，说明那段正文只是过程说明，不是最终答案。
+Event = dict[str, Any]
+
+
+@dataclass
+class Run:
+    """一次运行的完整记录。messages 不含系统提示词，可以直接作为下一轮的历史。"""
+
+    answer: str = ""
+    # answer：模型自己结束；step_limit / time_limit：碰到上限；其他值是模型返回的 finish_reason，例如 length
+    stop_reason: str = "answer"
+    elapsed_s: float = 0.0
+    # 从提问到最终答案的第一个字
+    first_text_s: float | None = None
+    tools: list[str] = field(default_factory=list)
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    messages: list[Message] = field(default_factory=list)
+
+
+async def run_agent(
+    question: str,
+    toolbox: Toolbox,
+    history: list[Message] | None = None,
+    on_event: Callable[[Event], None] = lambda event: None,
+) -> Run:
+    started = time.perf_counter()
+    schemas = await toolbox.schemas()
+    system = SYSTEM_PROMPT
+    if toolbox.instructions:
+        system += f"\n知识库说明：\n{toolbox.instructions}\n"
+    # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
+    system += f"\n今天是 {datetime.date.today().isoformat()}。\n"
+
+    run = Run(tools=[schema["function"]["name"] for schema in schemas])
+    run.messages = [*(history or []), {"role": "user", "content": question}]
+
+    def on_text(text: str) -> None:
+        if run.first_text_s is None:
+            run.first_text_s = round(time.perf_counter() - started, 2)
+        on_event({"type": "text", "text": text})
+
+    with span("agent_run", "AGENT", question) as root:
+        while True:
+            limit = _limit_reached(len(run.steps), time.perf_counter() - started)
+            if limit:
+                run.messages.append({"role": "user", "content": LIMIT_NOTICE})
+
+            step_started = time.perf_counter()
+            run.first_text_s = None
+            reply, finish_reason, usage, ttft_s = await complete(
+                [{"role": "system", "content": system}, *run.messages], schemas, not limit, on_text
+            )
+            run.messages.append(reply)
+            step = {
+                "model_s": round(time.perf_counter() - step_started, 2),
+                "ttft_s": ttft_s,
+                "usage": usage,
+                "tool_calls": [],
+            }
+            run.steps.append(step)
+
+            calls = reply.get("tool_calls")
+            if limit or not calls:
+                run.answer = reply["content"]
+                run.stop_reason = limit or ("answer" if finish_reason == "stop" else finish_reason)
+                break
+
+            for call in calls:
+                on_event({"type": "tool", **call["function"]})
+            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, call["function"]) for call in calls))
+            run.messages += [
+                {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
+                for call, done in zip(calls, step["tool_calls"])
+            ]
+        root.set_attribute("output.value", run.answer)
+
+    run.elapsed_s = round(time.perf_counter() - started, 2)
+    return run
+
+
+def _limit_reached(steps: int, elapsed_s: float) -> str | None:
+    if steps >= settings.MAX_STEPS:
+        return "step_limit"
+    if elapsed_s >= settings.MAX_SECONDS:
+        return "time_limit"
+    return None
+
+
+async def _run_tool(toolbox: Toolbox, function: dict[str, str]) -> dict[str, Any]:
+    """执行一次工具调用。出错时把原因交给模型，由它决定重试、换工具还是放弃。"""
+    name, arguments = function["name"], function["arguments"]
+    started = time.perf_counter()
+    with span(name, "TOOL", arguments) as current:
+        try:
+            result, ok = await toolbox.call(name, json.loads(arguments or "{}")), True
+        except Exception as exc:
+            result, ok = f"工具调用失败：{type(exc).__name__}: {exc}", False
+        current.set_attribute("output.value", result)
+    return {
+        "name": name,
+        "arguments": arguments,
+        "result": result,
+        "ok": ok,
+        "elapsed_s": round(time.perf_counter() - started, 2),
+    }
+
+
+@cache
+def _client() -> AsyncOpenAI:
+    return AsyncOpenAI(
+        api_key=settings.require_key(settings.MODEL_KEY),
+        base_url=settings.MODEL_BASE_URL,
+        timeout=settings.MODEL_TIMEOUT_S,
+    )
+
+
+async def complete(
+    messages: list[Message],
+    schemas: list[dict[str, Any]],
+    allow_tools: bool = True,
+    on_text: Callable[[str], None] = lambda text: None,
+) -> tuple[Message, str, dict[str, int], float]:
+    """流式调用一次模型，正文每到一段就交给 on_text。返回完整的消息、结束原因、token 用量和 TTFT。"""
+    started, ttft = time.perf_counter(), None
+    text, reasoning, calls = [], None, {}
+    finish_reason = usage = None
+    with span("model", "LLM", messages[-1]["content"]) as current:
+        stream = await _client().chat.completions.create(
+            model=settings.MODEL,
+            messages=messages,
+            tools=schemas,
+            tool_choice="auto" if allow_tools else "none",
+            max_tokens=settings.MODEL_MAX_TOKENS,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+        async for chunk in stream:
+            usage = chunk.usage or usage
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            finish_reason = choice.finish_reason or finish_reason
+            thought = getattr(choice.delta, "reasoning_content", None)
+            if ttft is None and (thought or choice.delta.content or choice.delta.tool_calls):
+                ttft = time.perf_counter() - started
+            if thought is not None:
+                reasoning = (reasoning or "") + thought
+            if choice.delta.content:
+                text.append(choice.delta.content)
+                on_text(choice.delta.content)
+            for part in choice.delta.tool_calls or []:
+                call = calls.setdefault(part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                call["id"] = part.id or call["id"]
+                if part.function:
+                    call["function"]["name"] += part.function.name or ""
+                    call["function"]["arguments"] += part.function.arguments or ""
+        if finish_reason is None or usage is None:
+            raise RuntimeError("模型的回复中途断开了")
+
+        message: Message = {"role": "assistant", "content": "".join(text)}
+        # DeepSeek 要求在带工具的多轮请求里，把之前的 reasoning_content 原样传回。
+        if reasoning is not None:
+            message["reasoning_content"] = reasoning
+        if calls:
+            message["tool_calls"] = [calls[index] for index in sorted(calls)]
+        current.set_attribute("output.value", json.dumps(message, ensure_ascii=False))
+    details = usage.prompt_tokens_details
+    tokens = {
+        "input": usage.prompt_tokens,
+        "cached": (details.cached_tokens or 0) if details else 0,  # input 里命中缓存的部分
+        "output": usage.completion_tokens,
+    }
+    return message, finish_reason, tokens, round(ttft or 0.0, 2)

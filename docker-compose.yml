@@ -1,38 +1,10 @@
 services:
   kaigent:
-    build:
-      context: .
-      # 国内用户如需代理，取消注释并填写本机代理地址：
-      # args:
-      #   HTTP_PROXY: http://your_proxy_host:port
-      #   HTTPS_PROXY: http://your_proxy_host:port
+    build: .
     ports:
       - "8000:8000"
     env_file:
       - .env
     environment:
-      # 容器内路径：默认假设 KAIgent 与 KAIStudy 为并列 GitHub 项目
-      KAISTUDY_ROOT: /KAIStudy
-      RAG_CODE_DIR: /KAIStudy
-      RAG_PERSIST_DIRECTORY: /data/vector_index2
-      RAG_JSONL_DATA_DIR: /data/chunk2
-      RAG_APP_CACHE_DIR: /data/app_cache
-      # 业务 API key 继续从 txt 文件读取；这些路径由下面的 volume 提供
-      AGENT_LLM_API_KEY_PATH: /host_kaigent/DeepSeek_API.txt
-      BOCHA_API_KEY_PATH: /host_kaigent/Bocha_API.txt
-      S2_API_KEY_PATH: /host_kaigent/SemanticScholar_API.txt
-      RAG_API_KEY_PATH: /host_kaistudy/GLM_API.txt
-      KAIGENT_RUNTIME_SECRET_DIR: /app/.runtime_secrets
-    volumes:
-      # key 文件目录：不把 key 写进镜像，也不写进 .env；容器运行时只读挂载后按 txt 文件方式读取
-      - ${KAIGENT_KEY_ROOT_HOST:-.}:/host_kaigent:ro
-      - ${KAISTUDY_ROOT_HOST:-../KAIStudy}:/host_kaistudy:ro
-      # KAIStudy 项目根目录：用于导入 rag.core / rag.vector_store
-      - ${KAISTUDY_ROOT_HOST:-../KAIStudy}:/KAIStudy:ro
-      # RAG 数据目录：保留 Qdrant 本地 path 模式，不引入独立 qdrant service
-      - ${KAISTUDY_ROOT_HOST:-../KAIStudy}/storage2/vector_index2:/data/vector_index2
-      - ${KAISTUDY_ROOT_HOST:-../KAIStudy}/Data2/chunk2:/data/chunk2:ro
-      - ${KAISTUDY_ROOT_HOST:-../KAIStudy}/app_cache:/data/app_cache
-      # 日志持久化
-      - ./logs:/app/logs
+      - CMDC_API
     restart: unless-stopped
