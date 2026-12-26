@@ -13,6 +13,8 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from agent import settings
+from agent.compaction import HISTORY_READ, Compaction, Compactor
+from agent.store import Store, default_store
 from agent.toolbox import Toolbox
 from agent.trace import span
 
@@ -27,7 +29,8 @@ SYSTEM_PROMPT = """\
 - 先给结论，再展开。使用用户提问的语言。
 """
 
-LIMIT_NOTICE = "已经达到本次运行的上限，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。"
+COMPACT_COMMAND = "/compact"
+LIMIT_NOTICE = "上下文已经放不下更多资料，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。"
 
 Message = dict[str, Any]
 # 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具。
@@ -37,10 +40,12 @@ Event = dict[str, Any]
 
 @dataclass
 class Run:
-    """一次运行的完整记录。messages 不含系统提示词，可以直接作为下一轮的历史。"""
+    """一次运行的完整记录。messages 不含系统提示词，可以直接作为下一轮的历史；其中较早的工具结果可能已经折叠，
+    steps 里始终是原文。"""
 
     answer: str = ""
-    # answer：模型自己结束；step_limit / time_limit：碰到上限；其他值是模型返回的 finish_reason，例如 length
+    # answer：模型自己结束；compact：用户主动压缩，没有提问；
+    # context_limit：压缩后上下文仍然放不下；其他值是模型返回的 finish_reason，例如 length
     stop_reason: str = "answer"
     elapsed_s: float = 0.0
     # 从提问到最终答案的第一个字
@@ -55,6 +60,8 @@ async def run_agent(
     toolbox: Toolbox,
     history: list[Message] | None = None,
     on_event: Callable[[Event], None] = lambda event: None,
+    compaction: Compaction = Compaction(),
+    store: Store | None = None,
 ) -> Run:
     started = time.perf_counter()
     schemas = await toolbox.schemas()
@@ -64,8 +71,26 @@ async def run_agent(
     # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
     system += f"\n今天是 {datetime.date.today().isoformat()}。\n"
 
-    run = Run(tools=[schema["function"]["name"] for schema in schemas])
-    run.messages = [*(history or []), {"role": "user", "content": question}]
+    async def summarize(covered: list[Message]) -> tuple[str, dict[str, int]]:
+        return await _summarize([{"role": "system", "content": system}, *covered], schemas)
+
+    messages = [*(history or [])]
+    manual = question.strip() == COMPACT_COMMAND
+    if not manual:
+        messages.append({"role": "user", "content": question})
+    prefix = system + json.dumps(schemas, ensure_ascii=False)
+    context = Compactor(compaction, store or default_store(), messages, len(history or []), prefix, summarize)
+    schemas = [*schemas, *context.schemas]
+    if manual:
+        done = await context.compact(force=True)
+        if done:
+            answer = f"已压缩：上下文从约 {done['before']} token 减到约 {done['after']} token。"
+        else:
+            answer = "没有可以压缩的内容。"
+        if context.summary_failed:
+            answer += "较早的问答没有写成摘要，保留了原文。"
+        return Run(answer, "compact", round(time.perf_counter() - started, 2), messages=messages)
+    run = Run(tools=[schema["function"]["name"] for schema in schemas], messages=messages)
 
     def on_text(text: str) -> None:
         if run.first_text_s is None:
@@ -74,20 +99,23 @@ async def run_agent(
 
     with span("agent_run", "AGENT", question) as root:
         while True:
-            limit = _limit_reached(len(run.steps), time.perf_counter() - started)
-            if limit:
-                run.messages.append({"role": "user", "content": LIMIT_NOTICE})
+            compacted = await context.compact()
+            # 不限制步数和时间；只有压缩后仍然放不下，才让模型用已有资料作答。
+            limit = "context_limit" if context.overflowed else None
+            # 上限提示只在这一次请求里用，不留在历史里，否则下一个问题的模型会以为仍然不能用工具。
+            notice = [{"role": "user", "content": LIMIT_NOTICE}] if limit else []
 
             step_started = time.perf_counter()
             run.first_text_s = None
             reply, finish_reason, usage, ttft_s = await complete(
-                [{"role": "system", "content": system}, *run.messages], schemas, not limit, on_text
+                [{"role": "system", "content": system}, *run.messages, *notice], schemas, not limit, on_text
             )
-            run.messages.append(reply)
+            context.add_reply(reply, usage)
             step = {
                 "model_s": round(time.perf_counter() - step_started, 2),
                 "ttft_s": ttft_s,
                 "usage": usage,
+                "compacted": compacted,
                 "tool_calls": [],
             }
             run.steps.append(step)
@@ -100,32 +128,38 @@ async def run_agent(
 
             for call in calls:
                 on_event({"type": "tool", **call["function"]})
-            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, call["function"]) for call in calls))
-            run.messages += [
-                {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
-                for call, done in zip(calls, step["tool_calls"])
-            ]
+            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, call["function"]) for call in calls))
+            context.add(
+                *(
+                    {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
+                    for call, done in zip(calls, step["tool_calls"])
+                )
+            )
         root.set_attribute("output.value", run.answer)
 
     run.elapsed_s = round(time.perf_counter() - started, 2)
     return run
 
 
-def _limit_reached(steps: int, elapsed_s: float) -> str | None:
-    if steps >= settings.MAX_STEPS:
-        return "step_limit"
-    if elapsed_s >= settings.MAX_SECONDS:
-        return "time_limit"
-    return None
+async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
+    """写摘要。系统提示词和工具说明都和平时一样，这样才能用上前面的缓存；模型仍去调用工具时，禁用工具再要求一次。"""
+    spent = {"input": 0, "cached": 0, "output": 0}
+    for allow_tools in (True, False):
+        reply, finish_reason, usage, _ = await complete(messages, schemas, allow_tools)
+        spent = {key: spent[key] + usage.get(key, 0) for key in spent}
+        if finish_reason == "stop" and reply["content"].strip():
+            return reply["content"].strip(), spent
+    raise RuntimeError(f"没有得到完整的摘要，结束原因是 {finish_reason}")
 
 
-async def _run_tool(toolbox: Toolbox, function: dict[str, str]) -> dict[str, Any]:
+async def _run_tool(toolbox: Toolbox, context: Compactor, function: dict[str, str]) -> dict[str, Any]:
     """执行一次工具调用。出错时把原因交给模型，由它决定重试、换工具还是放弃。"""
     name, arguments = function["name"], function["arguments"]
     started = time.perf_counter()
     with span(name, "TOOL", arguments) as current:
         try:
-            result, ok = await toolbox.call(name, json.loads(arguments or "{}")), True
+            values = json.loads(arguments or "{}")
+            result, ok = context.read(**values) if name == HISTORY_READ else await toolbox.call(name, values), True
         except Exception as exc:
             result, ok = f"工具调用失败：{type(exc).__name__}: {exc}", False
         current.set_attribute("output.value", result)
@@ -191,7 +225,7 @@ async def complete(
             raise RuntimeError("模型的回复中途断开了")
 
         message: Message = {"role": "assistant", "content": "".join(text)}
-        # DeepSeek 要求在带工具的多轮请求里，把之前的 reasoning_content 原样传回。
+        # DeepSeek 要求在带工具的多轮请求里传回 reasoning_content；已经答完的问题，压缩时会删掉。
         if reasoning is not None:
             message["reasoning_content"] = reasoning
         if calls:

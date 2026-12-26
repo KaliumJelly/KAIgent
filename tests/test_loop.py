@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import loop, settings
+from agent import loop
 from agent.toolbox import Toolbox
 
 
@@ -39,7 +39,7 @@ def model(monkeypatch):
     def install(respond):
         seen = []
 
-        async def complete(messages, schemas, allow_tools, on_text):
+        async def complete(messages, schemas, allow_tools, on_text=lambda text: None):
             seen.append((list(messages), allow_tools))
             reply = respond(messages, allow_tools)
             if reply["content"]:
@@ -83,17 +83,13 @@ def test_tool_errors_go_back_to_the_model(model):
     assert result.answer == "好的"
 
 
-def test_step_limit_still_answers_from_what_was_found(model, monkeypatch):
-    monkeypatch.setattr(settings, "MAX_STEPS", 3)
-
+def test_steps_are_not_limited(model):
     async def lookup():
         return "资料"
 
-    seen = model(lambda messages, allow_tools: says("", call("lookup")) if allow_tools else says("根据已有资料回答"))
+    model(lambda messages, _: says("", call("lookup")) if len(messages) < 100 else says("查完了"))
     result = run("问题", lookup)
-    assert (result.answer, result.stop_reason, len(result.steps)) == ("根据已有资料回答", "step_limit", 4)
-    last_messages, allow_tools = seen[-1]
-    assert last_messages[-1]["content"] == loop.LIMIT_NOTICE and not allow_tools
+    assert (result.answer, result.stop_reason, len(result.steps)) == ("查完了", "answer", 50)
 
 
 def test_tools_in_one_turn_run_together(model):
