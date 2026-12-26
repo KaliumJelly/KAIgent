@@ -105,7 +105,7 @@ def test_knowledge_base_is_connected_at_startup(monkeypatch):
             connected.append(1)
             return []
 
-    monkeypatch.setenv("CMDC_API", "key")
+    monkeypatch.setenv("DS_API", "key")
     monkeypatch.setattr(server, "open_toolbox", Box)
     with TestClient(server.app):
         assert connected == [1]
@@ -116,6 +116,6 @@ def test_blank_question_is_rejected(client):
 
 
 def test_missing_model_key_stops_startup(monkeypatch):
-    monkeypatch.setenv("CMDC_API", "")
-    with pytest.raises(RuntimeError, match="CMDC_API"), TestClient(server.app):
+    monkeypatch.setenv("DS_API", "")
+    with pytest.raises(RuntimeError, match="DS_API"), TestClient(server.app):
         pass

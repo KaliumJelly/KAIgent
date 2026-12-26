@@ -40,7 +40,7 @@ BUILTIN_SCHEMAS = [
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "完整网址，以 http:// 或 https:// 开头"},
-                "start": {"type": "integer", "description": "从正文第几个字开始读，默认 0"},
+                "start": {"type": "integer", "description": "从正文第几个字符开始读，默认 0"},
             },
             "required": ["url"],
         },
