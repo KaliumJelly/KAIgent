@@ -2,13 +2,14 @@
 
 第一次先检查，不调用模型：
   uv run python -m benchmarks.browsecomp_plus.formal --dry-run
-正式运行；中断后用同一条命令继续，已答完的题不会重做：
+正式运行；中断后用同一条命令继续，跑完的会话不会重做，没跑完的会话从第 1 题重新开始：
   uv run python -m benchmarks.browsecomp_plus.formal
 
-- 按一次 Ctrl+C：不再发新请求，等已发出的请求返回，存好进度后退出。再按一次立即退出，正在答的题的用量不会记下来。
+- 按一次 Ctrl+C：不再发新请求，等已发出的请求返回后退出。再按一次立即退出，正在答的题的用量不会记下来。
 - 三组折算费用合计到上限时，用同样的方式停下，包括以前跑过的部分。
-- 遇到限流会等待重试，并减少同时进行的会话。
-- 每个会话里的题必须按顺序答，所以最多同时进行 30 个会话。
+- 遇到限流会等待重试，并减少同时进行的会话。套餐额度用完时原地等到重置，正在跑的会话不会作废。
+- 每个会话里的题必须按顺序答，所以最多同时进行 30 个会话，默认 10 个。
+- 没跑完的会话接着跑会丢掉缓存，命中率和费用就不准了，所以整个重跑。旧的记录移到 runs/<名称>-discarded，只计入累计费用。
 - 结果在 runs/<名称>-none、-lazy、-aggressive 里。屏幕上只有编号和数字，没有题目和答案。
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ import datetime
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import sys
@@ -34,7 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from openai import RateLimitError
+from openai import APIError, RateLimitError
 
 from agent import loop
 from agent.knowledge import KnowledgeBase
@@ -51,6 +53,8 @@ JUDGES = 2
 MAX_FAILED = 3  # 连续这么多个会话出错，就全部停下
 RATE_ATTEMPTS, RATE_DELAY_S, RATE_DELAY_MAX_S = 7, 10, 120
 REFRESH_S, PLAIN_S = 1, 30
+QUOTA_SPARE_S = 30  # 到了重置时间再多等一会儿
+QUOTA_MAX_WAIT_S = 6 * 3600  # 重置时间比这还晚，多半是周额度用完了，直接停下
 
 Key = tuple[str, int]
 _key: contextvars.ContextVar[Key] = contextvars.ContextVar("key")
@@ -58,6 +62,22 @@ _key: contextvars.ContextVar[Key] = contextvars.ContextVar("key")
 
 class Stopped(TrialStopped):
     """整次运行要停下来：到了费用上限、按了 Ctrl+C，或者出了别的问题。"""
+
+
+def is_rate_limit(error: Exception) -> bool:
+    """回复开始后才报的 429，客户端只给 APIError，所以还要看内容。"""
+    return isinstance(error, RateLimitError) or (
+        isinstance(error, APIError) and re.search(r"HTTP 429|RATE_LIMITED|usage limit", str(error)) is not None
+    )
+
+
+def quota_wait(error: Exception) -> float | None:
+    """套餐额度用完时，离重置还有几秒；普通限流返回 None。"""
+    found = re.search(r"usage limit.*?resets at (\d{4}-\d\d-\d\dT[\d:.]+Z)", str(error), re.S)
+    if not found:
+        return None
+    left = (datetime.datetime.fromisoformat(found[1]) - datetime.datetime.now(datetime.UTC)).total_seconds()
+    return left if left > 0 else None
 
 
 @dataclass
@@ -89,6 +109,14 @@ class Control(running.Monitor):
         self.input = self.cached = self.requests = self.answered = 0
         self.event: Callable[[str], None] = print
         self._cut_at = float("-inf")
+        self._quota_until = 0.0  # 额度重置的时刻，time.time()
+        self._retry_at: dict[Key, float] = {}
+
+    def waiting(self) -> str | None:
+        """额度用完时，说明等到几点。"""
+        if self._quota_until <= time.time():
+            return None
+        return f"额度用完，等到 {datetime.datetime.fromtimestamp(self._quota_until):%H:%M} 自动继续"
 
     def stop(self, reason: str) -> None:
         if self.reason is None:
@@ -98,9 +126,14 @@ class Control(running.Monitor):
     async def before(self, recorder: Recorder) -> None:
         key = _key.get()
         cell = self.cells[key]
-        while self.reason is None and self.running.index(key) >= self.allowed:
-            cell.state = "暂停"
+        started = time.perf_counter()
+        recorder.quota_waits += self.waiting() is not None
+        while self.reason is None and (
+            self.waiting() or time.monotonic() < self._retry_at.get(key, 0) or self.running.index(key) >= self.allowed
+        ):
+            cell.state = "等额度" if self.waiting() else "暂停"
             await asyncio.sleep(REFRESH_S)
+        recorder.waited += time.perf_counter() - started
         cell.state = "运行"
         if self.spent >= self.budget:
             self.stop(f"折算费用到了上限 {self.budget:g} 元")
@@ -114,7 +147,16 @@ class Control(running.Monitor):
         cell.requests, cell.context, cell.last = len(recorder.requests), usage["input"] + usage["output"], time.monotonic()
 
     def retry_delay(self, recorder: Recorder, error: Exception, attempt: int) -> float | None:
-        if not isinstance(error, RateLimitError):
+        """限流要等的时间放到 before 里等，这样按 Ctrl+C 能马上停下。"""
+        if (left := quota_wait(error)) is not None:
+            if left > QUOTA_MAX_WAIT_S:
+                self.stop(f"额度用完，重置还要 {clock(left)}")
+                return None
+            if not self.waiting():
+                self._quota_until = time.time() + left + QUOTA_SPARE_S
+                self.event(self.waiting() or "额度已重置")
+            return 0
+        if not is_rate_limit(error):
             return running.RETRY_DELAY_S * attempt if attempt < running.ATTEMPTS else None
         # 同一阵限流会打到很多会话，只减一次。
         if time.monotonic() - self._cut_at > RATE_DELAY_S * 3:
@@ -123,7 +165,9 @@ class Control(running.Monitor):
             self.event(f"遇到限流，同时进行的会话减到 {self.allowed} 个")
         if attempt >= RATE_ATTEMPTS:
             return None
-        return min(RATE_DELAY_S * 2 ** (attempt - 1), RATE_DELAY_MAX_S) * random.uniform(0.8, 1.2)
+        delay = min(RATE_DELAY_S * 2 ** (attempt - 1), RATE_DELAY_MAX_S) * random.uniform(0.8, 1.2)
+        self._retry_at[_key.get()] = time.monotonic() + delay
+        return 0
 
     def question_done(self, cell: Cell, done: int) -> None:
         self.failed, cell.done, cell.requests = 0, done, 0
@@ -191,7 +235,12 @@ class Screen:
         numbers = sorted({number for _, number in cells})
         rows = [self.summary(), "会话  " + "".join(pad(name, 30) for name in NAMES.values())]
         rows += [pad(str(number), 6) + "".join(pad(cells[strategy, number].text(), 30) for strategy in NAMES) for number in numbers]
-        return [*rows, f"正在停下：{self.control.reason}" if self.control.reason else "按 Ctrl+C 停下，之后可以继续"]
+        note = "按 Ctrl+C 停下，没跑完的会话下次从头开始"
+        if self.control.reason:
+            note = f"正在停下：{self.control.reason}"
+        elif waiting := self.control.waiting():
+            note = f"{waiting}。{note}"
+        return [*rows, note]
 
 
 def clock(seconds: float) -> str:
@@ -229,20 +278,38 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
     os.replace(draft, path)
 
 
-def load_state(path: Path) -> dict[str, Any] | None:
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+def unfinished_files(folder: Path) -> list[Path]:
+    """没跑完的会话留下的记录：答完的题在 state 里，出错时没答完的题在 failed.jsonl 里。"""
+    return [*sorted(folder.glob("state/*.json")), *folder.glob("failed.jsonl")]
+
+
+def discard_unfinished(root: Path, name: str) -> int:
+    """没跑完的会话从头开始，旧记录移到带日期的备份目录。返回移走几个文件。"""
+    moved, backup = 0, root / f"{name}-discarded" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    for strategy in NAMES:
+        folder = directory(root, name, strategy)
+        for path in unfinished_files(folder):
+            target = backup / strategy / path.relative_to(folder)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)  # 目标已存在时会报错，不会覆盖
+            moved += 1
+    return moved
+
+
+def wasted(root: Path, name: str, strategy: str) -> float:
+    """作废的费用：没跑完的会话，包括已经移到备份目录的。"""
+    folders = [directory(root, name, strategy), *(root / f"{name}-discarded").glob(f"*/{strategy}")]
+    total = 0.0
+    for path in [path for folder in folders for path in unfinished_files(folder)]:
+        records = load_jsonl(path) if path.suffix == ".jsonl" else json.loads(path.read_text(encoding="utf-8"))["records"]
+        total += sum(map(judging.cost, records))
+    return total
 
 
 def spent_before(root: Path, name: str) -> float:
-    """以前运行的全部费用：答完的会话、答了一部分的会话，以及出错时没答完的题。"""
-    total = 0.0
-    for strategy in NAMES:
-        folder = directory(root, name, strategy)
-        records = [*load_jsonl(folder / "answers.jsonl"), *load_jsonl(folder / "failed.jsonl")]
-        for path in folder.glob("state/*.json"):
-            records += load_state(path)["records"]
-        total += sum(map(judging.cost, records))
-    return total
+    """以前运行的全部费用，包括作废的。"""
+    finished = [record for strategy in NAMES for record in load_jsonl(directory(root, name, strategy) / "answers.jsonl")]
+    return sum(map(judging.cost, finished)) + sum(wasted(root, name, strategy) for strategy in NAMES)
 
 
 def fix_date(path: Path) -> None:
@@ -274,14 +341,14 @@ async def answer_all(
         control.running.append(key)
         cell.state = "运行"
 
-        def on_question(state: dict[str, Any]) -> None:
-            save_state(path, state)
-            control.question_done(cell, len(state["records"]))
+        def on_question(records: list[dict[str, Any]]) -> None:
+            save_state(path, {"records": records})
+            control.question_done(cell, len(records))
 
         try:
             records, error = await running.answer_session(
                 items, server, strategy, stores[strategy], max_requests=max_requests, max_context=None,
-                saved=load_state(path), on_question=on_question,
+                on_question=on_question,
             )  # fmt: skip
         finally:
             control.running.remove(key)
@@ -389,6 +456,8 @@ def comparison(root: Path, name: str) -> str:
             "history_read 次数": str(total["history_reads"]),
             "到上下文上限的题": str(sum(r["stop_reason"] == "context_limit" for r in records)),
             "答题累计用时": clock(total["elapsed_s"]),
+            "等过额度的会话": str(len({r["session"] for r in records if r.get("quota_waits")})),
+            "作废的费用（元，未计入）": f"{wasted(root, name, strategy):.2f}",
         })  # fmt: skip
     lines = [pad("", 26) + "".join(pad(title, 24) for title in NAMES.values())]
     lines += [pad(row, 26) + "".join(pad(column[row], 24) for column in columns) for row in columns[0]]
@@ -412,8 +481,6 @@ def make_cells(sessions: list[list[dict[str, Any]]], root: Path, name: str) -> d
             cell = cells[strategy, number] = Cell(len(items))
             if session_id(items) in done:
                 cell.done, cell.state = len(items), "完成"
-            elif state := load_state(state_path(root, name, strategy, items)):
-                cell.done = len(state["records"])
     return cells
 
 
@@ -438,6 +505,8 @@ async def execute(
     sessions: list[list[dict[str, Any]]], server: Any, root: Path, name: str, budget: float, concurrency: int, max_requests: int
 ) -> str | None:
     """答题、判分、汇总。没有全部完成时返回原因。"""
+    if moved := discard_unfinished(root, name):
+        print(f"没跑完的会话从头开始，旧记录 {moved} 个文件已移到 {root / f'{name}-discarded'}")
     cells = make_cells(sessions, root, name)
     control = Control(budget, spent_before(root, name), min(concurrency, len(cells)), cells)
     screen = Screen(control, live=sys.stdout.isatty())
@@ -490,8 +559,8 @@ def fake_model(seconds: float) -> tuple[Any, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", default="report", help="结果目录名的开头，默认 report")
-    parser.add_argument("--concurrency", type=int, default=50, help="最多同时进行几个会话，默认 50，实际不超过 30")
-    parser.add_argument("--budget", type=float, default=90, help="三组折算费用合计的上限，单位元，默认 90")
+    parser.add_argument("--concurrency", type=int, default=10, help="最多同时进行几个会话，默认 10，实际不超过 30")
+    parser.add_argument("--budget", type=float, default=110, help="三组折算费用合计的上限，单位元，默认 110")
     parser.add_argument("--max-requests", type=int, default=running.MAX_REQUESTS, help="每题最多请求几次模型，默认 100")
     parser.add_argument("--dry-run", action="store_true", help="只检查，并用假模型演示进度，不调用模型，不写正式结果")
     args = parser.parse_args()
@@ -506,9 +575,10 @@ def main() -> None:
     sessions = load_sessions()
     check_gateway()
     cells = make_cells(sessions, RUNS, args.name)
-    spent, done = spent_before(RUNS, args.name), sum(cell.done for cell in cells.values())
+    spent, left = spent_before(RUNS, args.name), [cell for cell in cells.values() if cell.state != "完成"]
     print(f"{QUESTIONS} 题 + {SESSIONS * FOLLOWUPS_EACH} 道回头问，{SESSIONS} 个会话 × {len(NAMES)} 组，共 {len(cells) * (TURNS + FOLLOWUPS_EACH)} 道")
-    print(f"已答完 {done} 道，已花 {spent:.2f} 元，上限 {args.budget:g} 元；最多同时 {min(args.concurrency, len(cells))} 个会话")
+    print(f"跳过 {len(cells) - len(left)} 个跑完的会话，待跑 {len(left)} 个会话，共 {sum(cell.total for cell in left)} 次答题")
+    print(f"已花 {spent:.2f} 元，上限 {args.budget:g} 元；最多同时 {min(args.concurrency, len(cells))} 个会话")
     if args.dry_run:
         print("文件、题目数量和 magpie 都正常。下面用假模型演示，结果写在临时目录，用完删除。")
 
@@ -531,7 +601,7 @@ def main() -> None:
             except KeyboardInterrupt:
                 reason = "连按两次 Ctrl+C，已立即退出"
     if reason:
-        print(f"没有全部完成：{reason}。\n再次运行同一条命令即可继续，已答完的题不会重做。")
+        print(f"没有全部完成：{reason}。\n再次运行同一条命令即可继续，跑完的会话不会重做，没跑完的从头开始。")
         raise SystemExit(1)
     print("演示完成，可以正式运行了。" if args.dry_run else f"全部完成，每题明细在 {RUNS} 下各组的 summary.txt")
 

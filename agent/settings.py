@@ -22,7 +22,7 @@ TOOL_TIMEOUT_S = 60
 # 上下文压缩，三级压缩和各策略的做法见 compaction.py。
 # 模型的窗口是 100 万 token，这里设小一些：上下文越长越贵，也越容易忽略中间的内容。
 CONTEXT_WINDOW = 200_000
-COMPACT_STRATEGY = "lazy"
+COMPACT_STRATEGY = "aggressive"
 COMPACT_TRIGGER = 0.7  # 一级：用到窗口的 70% 时，折叠工具结果
 COMPACT_TARGET = 0.5  # 二级：折叠后仍超过 70%，从最早的问答开始写成摘要，降到 50% 为止
 COMPACT_FULL_TRIGGER = 0.8  # 三级：仍超过 80%，把全部内容写成摘要

@@ -88,6 +88,8 @@ class Recorder:
         self.compactor: Compactor | None = None
         self.compactions: list[dict[str, Any]] = []
         self.errors: list[str] = []
+        self.waited = 0.0  # 等额度、等限流的秒数，不算进答题用时
+        self.quota_waits = 0  # 等过几次额度；等完以后缓存可能已经过期
         self._low = 0
         self._compacted_at = -AFTER_COMPACTION
 
@@ -155,7 +157,7 @@ def recorded(complete: Any) -> Any:
                 recorder.errors.append(f"第 {len(recorder.requests) + 1} 次请求：{type(exc).__name__}: {exc}"[:500])
                 delay = monitor.retry_delay(recorder, exc, attempt)
                 if delay is None:
-                    raise TrialStopped(f"连续 {attempt} 次请求出错：{type(exc).__name__}") from exc
+                    raise TrialStopped(f"连续 {attempt} 次请求出错：{type(exc).__name__}: {exc}"[:300]) from exc
                 await asyncio.sleep(delay)
         tools = [call["function"]["name"] for call in reply.get("tool_calls") or []]
         recorder.add(usage, time.perf_counter() - started, summary, tools)
@@ -238,23 +240,22 @@ async def answer(
         error = exc
         recorder.errors.append(f"{type(exc).__name__}: {exc}"[:500])
     carried = {"history": messages, "token_scale": recorder.compactor.scale if recorder.compactor else token_scale}
-    return make_record(item, strategy, recorder, run, time.perf_counter() - started, stopped), carried, error
+    elapsed_s = time.perf_counter() - started - recorder.waited
+    return make_record(item, strategy, recorder, run, elapsed_s, stopped), carried, error
 
 
 async def answer_session(
     items: list[dict[str, Any]],
     *args: Any,
-    saved: dict[str, Any] | None = None,
-    on_question: Callable[[dict[str, Any]], None] = lambda state: None,
+    on_question: Callable[[list[dict[str, Any]]], None] = lambda records: None,
     **options: Any,
 ) -> tuple[list[dict[str, Any]], Exception | None]:
     """依次回答同一个会话里的题，前面的全部历史带到下一题。没答完的题不影响后面的，出错才停。
 
-    每答完一题，把可以接着跑的状态交给 on_question；saved 是上次存下的状态，从它后面的题继续。
+    每答完一题，把到这时为止的记录交给 on_question。
     """
-    records, carried = (saved["records"], saved["carried"]) if saved else ([], {})
-    opened = {id for record in records for id in record["opened_docids"]}
-    for turn, item in enumerate(items[len(records) :], len(records) + 1):
+    records, carried, opened = [], {}, set()
+    for turn, item in enumerate(items, 1):
         record, carried, error = await answer(item, *args, **carried, **options)
         record.update(
             session=session_id(items),
@@ -266,7 +267,7 @@ async def answer_session(
         records.append(record)
         if error is not None:
             return records, error
-        on_question({"records": records, "carried": carried})
+        on_question(records)
     return records, None
 
 
@@ -321,6 +322,7 @@ def make_record(
         "cached": sum(r["cached"] for r in requests),
         "output": sum(r["output"] for r in requests),
         "elapsed_s": round(elapsed_s, 1),
+        "quota_waits": recorder.quota_waits,
         "compactions": recorder.compactions,
         "found_docids": toolbox.found,
         "opened_docids": toolbox.opened,
