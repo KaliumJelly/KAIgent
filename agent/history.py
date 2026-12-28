@@ -10,7 +10,7 @@ from agent.sessions import Sessions, words
 
 HISTORY_SEARCH = "history_search"
 SHOWN = 10
-MAX_MISSES = 3  # 连续这么多次搜不到，就提醒模型不要再试
+MAX_SEARCHES = 5  # 每个问题最多搜几次，否则没聊过的内容模型会一直换词
 EXCERPT_CHARS = 250  # 问题和回答各摘这么多
 TURN_ID = re.compile(r"turn-(\d+)")
 
@@ -41,7 +41,10 @@ class HistoryTools:
     prompt = ""
 
     def __init__(self, sessions: Sessions, session_id: str):
-        self._sessions, self._session_id, self._misses = sessions, session_id, 0
+        self._sessions, self._session_id, self._searches = sessions, session_id, 0
+
+    async def refresh(self) -> None:
+        pass
 
     def accepts(self, name: str, arguments: dict[str, Any]) -> bool:
         # history_read 原本读取当前会话里归档的内容，编号的样子不同，不会混淆。
@@ -51,11 +54,12 @@ class HistoryTools:
         return self._read(**arguments) if name == HISTORY_READ else self._search(**arguments)
 
     def _search(self, query: str, after: str | None = None, before: str | None = None) -> str:
+        self._searches += 1
+        if self._searches > MAX_SEARCHES:
+            return f"这个问题已经搜了 {MAX_SEARCHES} 次，不能再搜。请根据已有结果回答，没有找到就如实告诉用户。"
         found = self._sessions.search(query, SHOWN, exclude=self._session_id, after=after, before=before)
-        self._misses = 0 if found else self._misses + 1
         if not found:
-            stop = f"已经连续 {self._misses} 次没有搜到，不要再搜了，直接告诉用户没有找到。"
-            return stop if self._misses >= MAX_MISSES else "没有搜到。"
+            return "没有搜到。"
         wanted = words(query)
         parts = [
             f"[turn-{turn.id}] {turn.date}，会话“{turn.title}”\n用户：{excerpt(turn.question, wanted)}\n你：{excerpt(turn.answer, wanted)}"

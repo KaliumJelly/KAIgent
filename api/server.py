@@ -23,6 +23,7 @@ from slowapi.util import get_remote_address
 from agent import settings
 from agent.chat import chat
 from agent.loop import Event
+from agent.tidy import tidy_later, tidy_on_start
 from agent.toolbox import open_toolbox
 
 logger = logging.getLogger("kaigent.api")
@@ -42,6 +43,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings.require_key(settings.MODEL_KEY)  # 缺 key 时启动就报错，不等到第一个请求
     app.state.toolbox = open_toolbox()
     await app.state.toolbox.schemas()  # 先连好知识库，第一个请求不用等；连不上时只记录警告
+    tidy_on_start()
     yield
     await app.state.toolbox.close()
 
@@ -96,6 +98,7 @@ async def _answer(
     # 同一会话的问题按顺序处理，不同会话互不等待。
     async with LOCKS.setdefault(session_id, asyncio.Lock()):
         run = await chat(session_id, question, app.state.toolbox, on_event)
+    tidy_later()
     return {
         "answer": run.answer,
         "session_id": session_id,

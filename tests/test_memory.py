@@ -2,10 +2,12 @@ import asyncio
 import json
 import sqlite3
 import threading
+from functools import partial
 
 import pytest
 
 from agent import chat
+from agent.compaction import Compaction
 from agent.memory import INDEX, LOADED_TOKENS, Memory, MemoryTools
 from agent.sessions import Sessions
 from agent.toolbox import Toolbox
@@ -25,7 +27,7 @@ def memory(folder, tmp_path):
 
 
 def tools(memory, *said):
-    return MemoryTools(memory, "", "0123456789abcdef", [("2026-12-27", text) for text in said])
+    return MemoryTools(memory, None, "0123456789abcdef", [("2026-12-27", text) for text in said])
 
 
 def test_add_change_and_remove_one_item(memory, folder):
@@ -119,7 +121,7 @@ def test_index_is_built_from_the_files(memory, folder):
     index = (folder / INDEX).read_text(encoding="utf-8").splitlines()
     assert index[0] == "- project/青松.md：青松：正在写第二版"
     assert index[1:] == [f"- episode/2026-{m}.md：2 条，最近一条 2026-{m}-02 跑完评测（会话 01234567）" for m in ("10", "11", "12")]
-    loaded = memory.load()
+    loaded = memory.load().text
     assert "- 喜欢茶" in loaded and "正在写第二版" in loaded and "年底上线" not in loaded
     memory.delete("project/青松.md", 1, SOURCE)
     assert "青松" not in (folder / INDEX).read_text(encoding="utf-8")
@@ -128,7 +130,7 @@ def test_index_is_built_from_the_files(memory, folder):
 def test_too_much_memory_is_reported_but_not_cut(memory, folder):
     folder.mkdir()
     (folder / "user.md").write_text("字" * (LOADED_TOKENS * 2), encoding="utf-8")
-    loaded = memory.load()
+    loaded = memory.load().text
     assert "字" * (LOADED_TOKENS * 2) in loaded and "精简" in loaded
 
 
@@ -168,7 +170,7 @@ def test_text_from_a_page_cannot_be_remembered(model):  # noqa: F811
     assert chat.default_memory().read("user.md") == ("", 0)
 
 
-def test_prompt_changes_only_in_a_new_session(model, monkeypatch, tmp_path):  # noqa: F811
+def test_prompt_stays_the_same_within_a_session(model, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(chat, "default_sessions", lambda: Sessions(tmp_path / "sessions.db"))  # 每个问题之间都重启
 
     def respond(messages, allow_tools):
@@ -184,3 +186,73 @@ def test_prompt_changes_only_in_a_new_session(model, monkeypatch, tmp_path):  # 
     prompts = [messages[0]["content"] for messages, _ in seen]
     assert prompts[0] == prompts[1] == prompts[2] and "喜欢茶" not in prompts[0]
     assert "- 喜欢茶" in prompts[3]
+
+
+def test_changes_made_elsewhere_are_added_once_after_the_question(model, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(chat, "default_sessions", lambda: Sessions(tmp_path / "sessions.db"))
+    memory, seen = chat.default_memory(), model(lambda messages, allow_tools: says("答完"))
+    memory.write("user.md", 0, "", "- 喜欢茶\n- 住在杭州", SOURCE)
+    ask("旧会话", "第一问")
+    memory.write("user.md", 1, "- 喜欢茶", "- 喜欢咖啡（以前是茶）", ("别的会话", "原话", "2026-12-27"))
+    memory.write("project/青松.md", 0, "", "# 青松：改用 Go 了\n\n细节", ("别的会话", "原话", "2026-12-27"))
+    memory.write("user.md", 2, "", "- 是左撇子", ("旧会话", "原话", "2026-12-27"))
+    for question in ("第二问", "第三问"):
+        ask("旧会话", question)
+    memory.undo("project/青松.md", 0, 1)
+    ask("旧会话", "第四问")
+    asked = [messages[-1]["content"] for messages, _ in seen]
+    assert asked[0] == "第一问" and asked[2] == "第三问"
+    assert asked[1].startswith("第二问\n") and "不是用户说的话" in asked[1]
+    assert "去掉 - 喜欢茶" in asked[1] and "加上 - 喜欢咖啡（以前是茶）" in asked[1] and "杭州" not in asked[1]
+    assert "青松：改用 Go 了" in asked[1] and "细节" not in asked[1]
+    assert "project/青松.md（版本 2）：已删除" in asked[3] and "user.md" not in asked[3]
+    assert len({messages[0]["content"] for messages, _ in seen}) == 1  # 系统提示词一直没变
+    assert [m["content"] for m in seen[-1][0][1:4]] == ["第一问", "答完", asked[1]]  # 前面的历史也没变
+    assert [turn.question for turn in chat.default_sessions().load("旧会话")] == ["第一问", "第二问", "第三问", "第四问"]
+
+
+def test_what_this_session_wrote_is_not_repeated(memory):
+    own = tools(memory, "我喜欢茶")
+    own.call("memory_write", {"file": "user.md", "version": 0, "new": "- 喜欢茶", "quote": "我喜欢茶"})
+    memory.write("user.md", 1, "", "- 住在杭州", ("0123456789abcdef", "原话", "2026-12-27"))  # 后台整理写的
+    assert own.notice() == "" and own.state["versions"] == {"user.md": 2}
+    memory.undo("user.md", 1, 2)
+    assert "去掉 - 住在杭州" in own.notice() and own.notice() == ""
+
+
+def test_added_text_does_not_count_as_what_the_user_said(model):  # noqa: F811
+    def respond(messages, allow_tools):
+        if messages[-1]["role"] == "user" and "喜欢酒" in messages[-1]["content"]:
+            write = {"file": "feedback.md", "version": 0, "new": "- 推荐酒", "quote": "加上 - 喜欢酒"}
+            return says("", call("memory_write", json.dumps(write)))
+        return says("答完")
+
+    model(respond)
+    ask("会话", "你好")
+    chat.default_memory().write("user.md", 0, "", "- 喜欢酒", ("别的会话", "原话", "2026-12-27"))
+    (written,) = ask("会话", "再问").steps[0]["tool_calls"]
+    assert not written["ok"] and "不是用户" in written["result"]
+
+
+def test_newest_memory_is_loaded_when_the_talk_becomes_a_summary(model, monkeypatch):  # noqa: F811
+    """摘要里漏了用户的偏好，系统提示词里也会有。"""
+    monkeypatch.setattr(chat, "run_agent", partial(chat.run_agent, compaction=Compaction(window=9_000)))
+
+    def respond(messages, allow_tools):
+        last = messages[-1]["content"]
+        if last.startswith("请把上面的对话"):
+            return says("聊了一些事")
+        if last.startswith("以后都用中文写注释"):
+            write = {"file": "feedback.md", "version": 0, "new": "- 注释用中文", "quote": "以后都用中文写注释"}
+            return says("", call("memory_write", json.dumps(write)))
+        return says("字" * 1500)
+
+    seen = model(respond)
+    ask("会话", "以后都用中文写注释")
+    while not seen[-1][0][1]["content"].startswith("[会话摘要]"):
+        assert "注释用中文" not in seen[-1][0][0]["content"]
+        ask("会话", "接着聊")
+    messages = seen[-1][0]
+    assert "注释用中文" in messages[0]["content"] and "注释" not in str(messages[1:])
+    ask("会话", "压缩以后")
+    assert "注释用中文" in seen[-1][0][0]["content"] and "由程序附上" not in str(seen[-1][0])  # 不再提示一遍

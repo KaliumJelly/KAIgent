@@ -6,7 +6,7 @@ import pytest
 os.environ["TRACE_ENABLED"] = "false"
 os.environ["DS_API"] = "test"
 
-from agent import chat, loop
+from agent import chat, loop, settings, tidy
 from agent.memory import Memory
 from agent.sessions import Sessions
 from agent.store import Store
@@ -18,7 +18,9 @@ def memory_store(monkeypatch, tmp_path):
     store = Store(":memory:")
     monkeypatch.setattr(loop, "default_store", lambda: store)
     sessions = Sessions(":memory:")
-    monkeypatch.setattr(chat, "default_sessions", lambda: sessions)
     memory = Memory(tmp_path / "memory", tmp_path / "memory.db")
-    monkeypatch.setattr(chat, "default_memory", lambda: memory)
+    for module in (chat, tidy):
+        monkeypatch.setattr(module, "default_sessions", lambda: sessions)
+        monkeypatch.setattr(module, "default_memory", lambda: memory)
+    monkeypatch.setattr(settings, "MEMORY_TIDY", False)  # 要测的地方再打开
     return store

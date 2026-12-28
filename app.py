@@ -11,7 +11,9 @@ import streamlit as st
 from agent import settings
 from agent.chat import chat
 from agent.loop import Event, Run
+from agent.memory import default_memory
 from agent.sessions import default_sessions
+from agent.tidy import tidy_later, tidy_on_start
 from agent.toolbox import Toolbox, open_toolbox
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
@@ -24,6 +26,7 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     threading.Thread(target=loop.run_forever, daemon=True).start()
     toolbox = open_toolbox()
     asyncio.run_coroutine_threadsafe(toolbox.schemas(), loop)  # 打开页面时就在后台连接知识库
+    loop.call_soon_threadsafe(tidy_on_start)
     return loop, toolbox
 
 
@@ -50,6 +53,7 @@ def ask(session_id: str, question: str) -> None:
             future.cancel()  # 用户中途停止时，后台也停下；已经结束的不受影响
     live.empty()
     future.result()  # 运行失败时在这里报错
+    loop.call_soon_threadsafe(tidy_later)
 
 
 def show(turn_id: int, run: Run) -> None:
@@ -60,6 +64,33 @@ def show(turn_id: int, run: Run) -> None:
             st.markdown(f"**第 {number} 轮 · {call['name']}** · {call['elapsed_s']}s" + ("" if call["ok"] else " · 失败"))
             st.code(call["arguments"], language="json")
             st.text_area("结果", call["result"], height=160, key=f"{turn_id}-{index}")
+
+
+def show_tidied(turn_id: int) -> None:
+    """回答后在后台补记了什么，可以撤销。"""
+    memory = default_memory()
+    for change in (sessions.tidy_result(turn_id) or {}).get("changes", []):
+        file = change["file"]
+        removed, added = memory.change(file, change["before"], change["after"])
+        left, right = st.columns([5, 1], vertical_alignment="center")
+        lines = [*(f"- 去掉：{line.lstrip('- ')}" for line in removed), *(f"- 记下：{line.lstrip('- ')}" for line in added)]
+        left.caption(f"记忆 {file}\n\n" + "\n".join(lines))
+        if change.get("undone"):
+            right.caption("已撤销")
+        elif right.button("撤销", key=f"undo-{turn_id}-{file}"):
+            try:
+                memory.undo(file, change["before"], change["after"])
+                sessions.undone(turn_id, file)
+                st.rerun()
+            except ValueError as exc:
+                st.warning(str(exc))
+
+
+@st.fragment(run_every=2)
+def wait_for_tidying(turn_id: int) -> None:
+    if sessions.tidy_result(turn_id) is not None:
+        st.rerun()
+    st.caption("正在整理记忆，可以接着提问")
 
 
 backend()
@@ -85,6 +116,9 @@ for turn in turns:
     with st.chat_message("assistant"):
         if turn.run:
             show(turn.id, turn.run)
+            if settings.MEMORY_TIDY and turn.run.stop_reason != "compact":
+                waiting = turn is turns[-1] and sessions.tidy_result(turn.id) is None
+                (wait_for_tidying if waiting else show_tidied)(turn.id)
         else:
             st.caption("这个问题没有答完，可以重新问一次。")
 

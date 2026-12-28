@@ -39,10 +39,13 @@ Event = dict[str, Any]
 
 
 class Extra(Protocol):
-    """只属于这个会话的工具，例如长期记忆。prompt 加进系统提示词，会话中途不能变，否则缓存失效。"""
+    """只属于这个会话的工具，例如长期记忆。prompt 加进系统提示词，平时不能变，否则缓存失效；
+    对话写成摘要后，前面的缓存已经失效，这时调用 refresh，可以换成新的。"""
 
     schemas: list[dict[str, Any]]
     prompt: str
+
+    async def refresh(self) -> None: ...
 
     def accepts(self, name: str, arguments: dict[str, Any]) -> bool: ...
 
@@ -80,14 +83,9 @@ async def run_agent(
 ) -> Run:
     started = time.perf_counter()
     schemas = await toolbox.schemas()
-    system = SYSTEM_PROMPT
-    if toolbox.instructions:
-        system += f"\n知识库说明：\n{toolbox.instructions}\n"
     for extra in extras:
         schemas = [*schemas, *extra.schemas]
-        system += extra.prompt
-    # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
-    system += f"\n今天是 {datetime.date.today().isoformat()}。\n"
+    system = _system_prompt(toolbox, extras)
 
     async def summarize(covered: list[Message]) -> tuple[str, dict[str, int]]:
         return await _summarize([{"role": "system", "content": system}, *covered], schemas)
@@ -96,11 +94,22 @@ async def run_agent(
     manual = question.strip() == COMPACT_COMMAND
     if not manual:
         messages.append({"role": "user", "content": question})
-    prefix = system + json.dumps(schemas, ensure_ascii=False)
-    context = Compactor(compaction, store or default_store(), messages, len(history or []), prefix, summarize, token_scale)
+    tools = json.dumps(schemas, ensure_ascii=False)
+    context = Compactor(compaction, store or default_store(), messages, len(history or []), system + tools, summarize, token_scale)
     schemas = [*schemas, *context.schemas]
+
+    async def compact(force: bool = False) -> dict[str, Any] | None:
+        nonlocal system
+        done = await context.compact(force)
+        if done and done["level"] > 1:
+            for extra in extras:
+                await extra.refresh()
+            system = _system_prompt(toolbox, extras)
+            context.set_prefix(system + tools)
+        return done
+
     if manual:
-        done = await context.compact(force=True)
+        done = await compact(force=True)
         if done:
             answer = f"已压缩：上下文从约 {done['before']} token 减到约 {done['after']} token。"
         else:
@@ -118,7 +127,7 @@ async def run_agent(
 
     with span("agent_run", "AGENT", question) as root:
         while True:
-            compacted = await context.compact()
+            compacted = await compact()
             # 不限制步数和时间；只有压缩后仍然放不下，才让模型用已有资料作答。
             limit = "context_limit" if context.overflowed else None
             # 上限提示只在这一次请求里用，不留在历史里，否则下一个问题的模型会以为仍然不能用工具。
@@ -160,6 +169,15 @@ async def run_agent(
     run.elapsed_s = round(time.perf_counter() - started, 2)
     run.token_scale = context.scale
     return run
+
+
+def _system_prompt(toolbox: Toolbox, extras: Sequence[Extra]) -> str:
+    system = SYSTEM_PROMPT
+    if toolbox.instructions:
+        system += f"\n知识库说明：\n{toolbox.instructions}\n"
+    system += "".join(extra.prompt for extra in extras)
+    # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
+    return system + f"\n今天是 {datetime.date.today().isoformat()}。\n"
 
 
 async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:

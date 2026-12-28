@@ -9,7 +9,6 @@ import json
 import re
 import sqlite3
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cache
@@ -20,6 +19,9 @@ from agent import settings
 from agent.loop import Run
 
 TITLE_CHARS = 30
+CLAIM_S = 180  # 整理长期记忆时占用这么久，过了还没完成，就当作中途退出了
+MAX_ATTEMPTS = 3  # 一轮问答最多试着整理这么多次
+BATCH = 20  # 一次最多整理几轮
 
 # question、answer、steps 是原始记录，写好后不再改，工具结果始终是原文。
 # keep 和 context 是答完时的上下文，可能已经压缩：前 keep 条和上一个问题的相同，后面接 context。
@@ -27,7 +29,7 @@ TITLE_CHARS = 30
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
-    memory TEXT  -- 会话开始时载入的长期记忆，之后一直用这一份，前面的提示词不变才能命中缓存
+    memory TEXT  -- 系统提示词里的长期记忆，以及模型已经知道的各文件版本
 );
 CREATE TABLE IF NOT EXISTS turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,6 +41,10 @@ CREATE TABLE IF NOT EXISTS turns (
     keep INTEGER, context TEXT, token_scale REAL
 );
 CREATE INDEX IF NOT EXISTS turns_of_session ON turns (session_id);
+-- 哪些问答整理过长期记忆。result 是改了什么和用量；没有 result 时，claimed_at 是开始的时间，失败后清空。
+CREATE TABLE IF NOT EXISTS tidied (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id), claimed_at TEXT, attempts INTEGER NOT NULL DEFAULT 1, result TEXT
+);
 -- 搜索用的索引，rowid 就是 turns.id，内容先经过 _spaced 处理。
 CREATE VIRTUAL TABLE IF NOT EXISTS turn_words USING fts5(question, answer, tokenize = 'porter unicode61');
 """
@@ -63,6 +69,7 @@ class Past:
     """以前会话里答完的一轮，只有原话，没有工具结果。"""
 
     id: int
+    session_id: str
     date: str
     title: str
     question: str
@@ -113,14 +120,14 @@ class Sessions:
                 (session_id, parent and parent.id, now, question),
             ).lastrowid
 
-    def memory(self, session_id: str, load: Callable[[], str]) -> str:
-        """这个会话用的长期记忆，第一次用时载入。"""
+    def memory(self, session_id: str) -> dict[str, Any] | None:
+        """这个会话正在用的长期记忆，新会话还没有。"""
         saved = self._query("SELECT memory FROM sessions WHERE id = ?", session_id)[0][0]
-        if saved is None:
-            saved = load()
-            with self._lock, self._db:
-                self._db.execute("UPDATE sessions SET memory = ? WHERE id = ?", (saved, session_id))
-        return saved
+        return json.loads(saved) if saved else None
+
+    def save_memory(self, session_id: str, memory: dict[str, Any]) -> None:
+        with self._lock, self._db:
+            self._db.execute("UPDATE sessions SET memory = ? WHERE id = ?", (_dump(memory), session_id))
 
     def finish(self, turn_id: int, run: Run) -> None:
         """一次写入答案和上下文，不会只写一半。"""
@@ -166,6 +173,56 @@ class Sessions:
             rows = self._query(PATH, turn_id)
         return [_past(row, found[0]["title"]) for row in rows if row["answer"] is not None]
 
+    def claim(self) -> list[Past]:
+        """取出一个会话里还没整理的问答并占住，没有时返回空列表。正在整理的会话会跳过。"""
+        now = datetime.now(timezone.utc)
+        busy = "claimed_at > ? AND result IS NULL"
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")  # 网页和 API 是两个进程，不能同时占到同一个
+            rows = self._db.execute(
+                "SELECT turns.*, title FROM turns JOIN sessions ON sessions.id = session_id LEFT JOIN tidied ON turn_id = turns.id"
+                " WHERE answer IS NOT NULL AND stop_reason != 'compact' AND result IS NULL AND coalesce(attempts, 0) < ?"
+                f" AND session_id NOT IN (SELECT session_id FROM turns JOIN tidied ON turn_id = turns.id WHERE {busy})"
+                " ORDER BY turns.id",
+                (MAX_ATTEMPTS, _expired(now)),
+            ).fetchall()
+            rows = [row for row in rows if row["session_id"] == rows[0]["session_id"]][:BATCH]
+            self._db.executemany(
+                "INSERT INTO tidied (turn_id, claimed_at) VALUES (?, ?)"
+                " ON CONFLICT (turn_id) DO UPDATE SET claimed_at = excluded.claimed_at, attempts = attempts + 1",
+                [(row["id"], now.isoformat(timespec="seconds")) for row in rows],
+            )
+        return [_past(row, row["title"]) for row in rows]
+
+    def tidying(self, session_id: str) -> bool:
+        """这个会话是不是正在整理长期记忆。"""
+        sql = "SELECT 1 FROM turns JOIN tidied ON turn_id = turns.id WHERE session_id = ? AND claimed_at > ?"
+        return bool(self._query(sql, session_id, _expired(datetime.now(timezone.utc))))
+
+    def tidied(self, turns: list[Past], result: dict[str, Any] | None) -> None:
+        """整理结束。结果记在最后一轮上，前面的记成空的；没有结果就是失败了，以后再试。"""
+        results = [result and {}] * (len(turns) - 1) + [result]
+        with self._lock, self._db:
+            self._db.executemany(
+                "UPDATE tidied SET claimed_at = NULL, result = ? WHERE turn_id = ?",
+                [(None if one is None else _dump(one), turn.id) for turn, one in zip(turns, results)],
+            )
+
+    def tidy_result(self, turn_id: int) -> dict[str, Any] | None:
+        """整理的结果；还在等或正在整理时是 None，失败了是空的。"""
+        found = self._query("SELECT claimed_at, result FROM tidied WHERE turn_id = ?", turn_id)
+        if not found or found[0]["claimed_at"]:
+            return None
+        return json.loads(found[0]["result"] or "{}")
+
+    def undone(self, turn_id: int, file: str) -> None:
+        """记下这份文件的改动已经撤销。"""
+        result = self.tidy_result(turn_id)
+        for change in result["changes"]:
+            change["undone"] = change.get("undone") or change["file"] == file
+        with self._lock, self._db:
+            self._db.execute("UPDATE tidied SET result = ? WHERE turn_id = ?", (_dump(result), turn_id))
+
     def _index(self, turn_id: int, question: str, answer: str) -> None:
         self._db.execute(
             "INSERT OR REPLACE INTO turn_words (rowid, question, answer) VALUES (?, ?, ?)", (turn_id, _spaced(question), _spaced(answer))
@@ -210,7 +267,7 @@ def _spaced(text: str) -> str:
 
 
 def _past(row: sqlite3.Row, title: str) -> Past:
-    return Past(row["id"], _local_date(row["created_at"]), title, row["question"], row["answer"])
+    return Past(row["id"], row["session_id"], _local_date(row["created_at"]), title, row["question"], row["answer"])
 
 
 def _local_date(created_at: str) -> str:
@@ -220,6 +277,11 @@ def _local_date(created_at: str) -> str:
 def _midnight(date: str, days: int = 0) -> str:
     """本机时区那天零点，换成数据库里用的 UTC。"""
     return (datetime.fromisoformat(date) + timedelta(days=days)).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _expired(now: datetime) -> str:
+    """在这之前开始的整理，当作已经中途退出。"""
+    return (now - timedelta(seconds=CLAIM_S)).isoformat(timespec="seconds")
 
 
 def _dump(value: Any) -> str:

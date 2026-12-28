@@ -29,6 +29,8 @@ COMPACT_FULL_TRIGGER = 0.7  # 三级：仍超过 70%，把全部内容写成摘�
 COMPACT_KEEP_STEPS = 3  # 折叠工具结果时，保留最近几步
 COMPACT_KEEP_ROUNDS = 3  # 把问答写成摘要时，至少保留最近几轮
 
+MEMORY_TIDY = True  # 每次回答后，在后台把漏记的内容补进长期记忆
+
 # 本地数据：归档的工具结果原文。
 DATA_DIR = PROJECT_ROOT / "data"
 

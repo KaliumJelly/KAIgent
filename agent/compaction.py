@@ -126,6 +126,10 @@ class Compactor:
         self._messages, self._question = messages, question
         self.summary_failed = False
         self.scale = scale
+        self.set_prefix(prefix)
+
+    def set_prefix(self, prefix: str) -> None:
+        """换了系统提示词以后，重新估算长度。"""
         self._prefix_tokens = estimate_tokens(prefix + json.dumps(self.schemas, ensure_ascii=False))
         self._estimated = self._estimate()
 

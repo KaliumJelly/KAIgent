@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from agent import chat
-from agent.history import EXCERPT_CHARS, MAX_MISSES, SHOWN, HistoryTools
+from agent.history import EXCERPT_CHARS, MAX_SEARCHES, SHOWN, HistoryTools
 from agent.loop import Run
 from agent.page import PAGE_CHARS
 from agent.sessions import Sessions
@@ -87,12 +87,12 @@ def test_results_are_short_and_show_the_matching_part(sessions):
     assert HistoryTools(sessions, "当前").call("history_search", {"query": "天气"}) == "没有搜到。"
 
 
-def test_searching_in_vain_is_stopped(sessions):
+def test_searches_are_limited_for_each_question(sessions):
     add(sessions, "一", "聊缓存", "好")
     own = HistoryTools(sessions, "当前")
-    search = lambda query: "不要再搜了" in own.call("history_search", {"query": query})  # noqa: E731
-    assert [search("天气") for _ in range(MAX_MISSES)] == [False] * (MAX_MISSES - 1) + [True]
-    assert not search("缓存") and not search("天气")
+    results = [own.call("history_search", {"query": "缓存"}) for _ in range(MAX_SEARCHES + 1)]
+    assert all("[turn-" in result for result in results[:-1]) and "不能再搜" in results[-1]
+    assert "[turn-" in HistoryTools(sessions, "当前").call("history_search", {"query": "缓存"})
 
 
 def test_reading_starts_at_the_turn_and_can_go_back(sessions):
