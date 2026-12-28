@@ -10,8 +10,8 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from typing import Annotated, Any
+from weakref import WeakValueDictionary
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -21,24 +21,19 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from agent import settings
-from agent.loop import Event, Message, run_agent
+from agent.loop import Event, run_agent
+from agent.sessions import default_sessions, last_run
 from agent.toolbox import open_toolbox
 
 logger = logging.getLogger("kaigent.api")
 
 RATE_LIMIT = "10/minute"
-# 会话和任务只保存在内存里，超过数量后丢弃最久没用的。
+# 后台任务只保存在内存里，超过数量后丢弃最久没用的。
 MAX_KEPT = 1000
 
 
-@dataclass
-class Session:
-    messages: list[Message] = field(default_factory=list)
-    token_scale: float = 1.0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-
-SESSIONS: OrderedDict[str, Session] = OrderedDict()
+# 每个会话一把锁，没有请求在用时自动清除。
+LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 TASKS: OrderedDict[str, asyncio.Task[dict[str, Any]]] = OrderedDict()
 
 
@@ -98,12 +93,14 @@ async def _answer(
     question: str, session_id: str | None, on_event: Callable[[Event], None] = lambda event: None
 ) -> dict[str, Any]:
     session_id = session_id or uuid.uuid4().hex
-    session = SESSIONS.get(session_id) or Session()
-    _keep(SESSIONS, session_id, session)
+    sessions, lock = default_sessions(), LOCKS.setdefault(session_id, asyncio.Lock())
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    async with session.lock:
-        run = await run_agent(question, app.state.toolbox, session.messages, on_event, token_scale=session.token_scale)
-        session.messages, session.token_scale = run.messages, run.token_scale
+    async with lock:
+        turns = sessions.load(session_id)
+        previous = last_run(turns)
+        turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
+        run = await run_agent(question, app.state.toolbox, previous.messages, on_event, token_scale=previous.token_scale)
+        sessions.finish(turn_id, run)
     return {
         "answer": run.answer,
         "session_id": session_id,

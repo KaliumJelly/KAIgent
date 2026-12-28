@@ -1,11 +1,13 @@
 import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
 from agent.loop import Run
+from agent.sessions import Sessions
 from agent.toolbox import Toolbox
 from api import server
 
@@ -43,6 +45,21 @@ def test_failed_question_does_not_break_the_session(client):
     failed = ask(client, "出错", session_id=session_id)
     assert failed.status_code == 500 and "内部细节" not in failed.text
     assert ask(client, "第二问", session_id=session_id).json()["answer"] == "第一问|第二问"
+
+
+def test_session_survives_a_restart(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "default_sessions", lambda: Sessions(tmp_path / "kaigent.db"))  # 每次重新打开文件
+    session_id = ask(client, "第一问").json()["session_id"]
+    assert ask(client, "出错", session_id=session_id).status_code == 500
+    assert ask(client, "第二问", session_id=session_id).json()["answer"] == "第一问|第二问"
+    turns = Sessions(tmp_path / "kaigent.db").load(session_id)
+    assert [(turn.question, turn.run is None) for turn in turns] == [("第一问", False), ("出错", True), ("第二问", False)]
+
+
+def test_questions_in_one_session_wait_for_each_other(client):
+    with ThreadPoolExecutor() as pool:
+        answers = [reply.json()["answer"] for reply in pool.map(lambda q: ask(client, q, session_id="同一个"), "甲乙丙")]
+    assert sorted(answer.count("|") for answer in answers) == [0, 1, 2]
 
 
 def stream(client, question):

@@ -120,6 +120,7 @@ async def run_agent(
                 "ttft_s": ttft_s,
                 "usage": usage,
                 "compacted": compacted,
+                "text": reply["content"],
                 "tool_calls": [],
             }
             run.steps.append(step)
