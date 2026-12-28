@@ -20,8 +20,8 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from agent import settings
-from agent.chat import chat
+from agent import settings, trash
+from agent.chat import SessionDeleted, chat
 from agent.loop import Event
 from agent.tidy import tidy_later, tidy_on_start
 from agent.toolbox import open_toolbox
@@ -43,6 +43,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings.require_key(settings.MODEL_KEY)  # 缺 key 时启动就报错，不等到第一个请求
     app.state.toolbox = open_toolbox()
     await app.state.toolbox.schemas()  # 先连好知识库，第一个请求不用等；连不上时只记录警告
+    trash.clean()
     tidy_on_start()
     yield
     await app.state.toolbox.close()
@@ -56,6 +57,11 @@ app.state.limiter = limiter
 @app.exception_handler(RateLimitExceeded)
 async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     return JSONResponse(status_code=429, content={"error": "请求太频繁", "detail": str(exc)})
+
+
+@app.exception_handler(SessionDeleted)
+async def session_deleted(request: Request, exc: SessionDeleted) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"error": str(exc)})
 
 
 @app.exception_handler(Exception)

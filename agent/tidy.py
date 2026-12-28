@@ -84,7 +84,7 @@ async def _tidy(turns: list[Past]) -> dict[str, Any]:
     new = {turn.id for turn in turns}
     before = [turn for turn in branch if turn.id < turns[0].id][-BEFORE:]
     said = [(turn.date, turn.question) for turn in [*(turn for turn in branch if turn.id not in new), *turns]]
-    tools = MemoryTools(memory, None, turns[0].session_id, said)
+    tools = MemoryTools(memory, None, turns[0].session_id, said, origin="自动整理")
     prompt = PROMPT.format(before=f"# 前文，已经整理过\n\n{_text(before)}\n\n" if before else "", new=_text(turns))
     run = await run_agent(prompt, _NoTools(), compaction=Compaction(strategy="none"), extras=[tools])
     usage = {key: sum(step["usage"].get(key, 0) for step in run.steps) for key in ("input", "cached", "output")}

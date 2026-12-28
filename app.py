@@ -8,7 +8,8 @@ import uuid
 
 import streamlit as st
 
-from agent import settings
+import manage
+from agent import settings, trash
 from agent.chat import chat
 from agent.loop import Event, Run
 from agent.memory import default_memory
@@ -26,6 +27,7 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     threading.Thread(target=loop.run_forever, daemon=True).start()
     toolbox = open_toolbox()
     asyncio.run_coroutine_threadsafe(toolbox.schemas(), loop)  # 打开页面时就在后台连接知识库
+    trash.clean()
     loop.call_soon_threadsafe(tidy_on_start)
     return loop, toolbox
 
@@ -98,18 +100,36 @@ backend()
 sessions = default_sessions()
 # 当前会话写在网址里，刷新页面或重启程序后还能接着聊。
 session_id = st.query_params.get("session")
-turns = sessions.load(session_id) if session_id else []
-
-st.title("🧠 KAIgent")
-st.caption(f"{settings.MODEL} · 知识库、网页和论文搜索")
+managing = "manage" in st.query_params
 
 if st.sidebar.button("新对话", icon=":material/add:", width="stretch"):
     st.query_params.clear()
     st.rerun()
 for id, title in sessions.recent():
-    if st.sidebar.button(title, key=id, type="secondary" if id == session_id else "tertiary", width="stretch"):
-        st.query_params["session"] = id
+    name, remove = st.sidebar.columns([5, 1], vertical_alignment="center")
+    if name.button(title, key=id, type="secondary" if id == session_id else "tertiary", width="stretch"):
+        st.query_params.from_dict({"session": id})
         st.rerun()
+    if remove.button("", key=f"delete-{id}", icon=":material/delete:", type="tertiary", help="移到回收站，30 天内可以恢复"):
+        sessions.delete(id)
+        if id == session_id:
+            st.query_params.clear()
+        st.rerun()
+if st.sidebar.button("记忆和回收站", icon=":material/settings:", type="secondary" if managing else "tertiary", width="stretch"):
+    st.query_params.from_dict({"manage": "1"})
+    st.rerun()
+
+if managing:
+    manage.show()
+    st.stop()
+
+st.title("🧠 KAIgent")
+st.caption(f"{settings.MODEL} · 知识库、网页和论文搜索")
+
+if session_id and sessions.is_deleted(session_id):
+    st.info("这个会话在回收站里，恢复后才能接着聊。")
+    st.stop()
+turns = sessions.load(session_id) if session_id else []
 
 for turn in turns:
     st.chat_message("user").markdown(turn.question)

@@ -29,7 +29,8 @@ BATCH = 20  # 一次最多整理几轮
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
-    memory TEXT  -- 系统提示词里的长期记忆，以及模型已经知道的各文件版本
+    memory TEXT,  -- 系统提示词里的长期记忆，以及模型已经知道的各文件版本
+    deleted_at TEXT  -- 移到回收站的时间
 );
 CREATE TABLE IF NOT EXISTS turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,10 +100,39 @@ class Sessions:
         """最近聊过的会话：编号和标题。"""
         rows = self._query(
             "SELECT sessions.id, title FROM sessions JOIN turns ON session_id = sessions.id"
-            " GROUP BY sessions.id ORDER BY max(turns.id) DESC LIMIT ?",
+            " WHERE deleted_at IS NULL GROUP BY sessions.id ORDER BY max(turns.id) DESC LIMIT ?",
             limit,
         )
         return [(row["id"], row["title"]) for row in rows]
+
+    def delete(self, session_id: str) -> None:
+        """移到回收站：不再出现在列表和搜索里，也不能接着聊，可以恢复。"""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._change("UPDATE sessions SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", now, session_id)
+
+    def restore(self, session_id: str) -> None:
+        self._change("UPDATE sessions SET deleted_at = NULL WHERE id = ?", session_id)
+
+    def deleted(self) -> list[tuple[str, str, str]]:
+        """回收站里的会话：编号、标题和删除时间，最近删的在前。"""
+        rows = self._query("SELECT * FROM sessions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+        return [(row["id"], row["title"], row["deleted_at"]) for row in rows]
+
+    def is_deleted(self, session_id: str) -> bool:
+        return bool(self._query("SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NOT NULL", session_id))
+
+    def purge(self, session_id: str) -> None:
+        """从数据库里彻底清除，只能用于回收站里的会话。"""
+        with self._lock, self._db:
+            self._db.execute("PRAGMA secure_delete = ON")  # 用零覆盖，文件里也不留原文
+            gone = self._db.execute("DELETE FROM sessions WHERE id = ? AND deleted_at IS NOT NULL", (session_id,))
+            if not gone.rowcount:
+                raise ValueError("这个会话不在回收站里")
+            turns = "(SELECT id FROM turns WHERE session_id = ?)"
+            self._db.execute(f"DELETE FROM turn_words WHERE rowid IN {turns}", (session_id,))
+            self._db.execute(f"DELETE FROM tidied WHERE turn_id IN {turns}", (session_id,))
+            self._db.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
+            self._db.execute("INSERT INTO turn_words (turn_words) VALUES ('optimize')")  # 索引里删掉的词要合并后才真正消失
 
     def load(self, session_id: str) -> list[Turn]:
         """按顺序返回最新一支里的问题；没有这个会话时返回空列表。"""
@@ -126,8 +156,7 @@ class Sessions:
         return json.loads(saved) if saved else None
 
     def save_memory(self, session_id: str, memory: dict[str, Any]) -> None:
-        with self._lock, self._db:
-            self._db.execute("UPDATE sessions SET memory = ? WHERE id = ?", (_dump(memory), session_id))
+        self._change("UPDATE sessions SET memory = ? WHERE id = ?", _dump(memory), session_id)
 
     def finish(self, turn_id: int, run: Run) -> None:
         """一次写入答案和上下文，不会只写一半。"""
@@ -141,8 +170,8 @@ class Sessions:
                 " WHERE id = ?",
                 (run.answer, run.stop_reason, run.elapsed_s, _dump(run.steps), keep, context, run.token_scale, turn_id),
             )
-            (question,) = self._db.execute("SELECT question FROM turns WHERE id = ?", (turn_id,)).fetchone()
-            self._index(turn_id, question, run.answer)
+            for (question,) in self._db.execute("SELECT question FROM turns WHERE id = ?", (turn_id,)).fetchall():
+                self._index(turn_id, question, run.answer)
 
     def search(
         self, query: str, limit: int, exclude: str = "", after: str | None = None, before: str | None = None
@@ -152,7 +181,7 @@ class Sessions:
             return []
         rows = self._query(
             "SELECT turns.*, title FROM turn_words JOIN turns ON turns.id = turn_words.rowid JOIN sessions ON sessions.id = session_id"
-            " WHERE turn_words MATCH ? AND session_id != ? AND turns.created_at >= ? AND turns.created_at < ?"
+            " WHERE turn_words MATCH ? AND deleted_at IS NULL AND session_id != ? AND turns.created_at >= ? AND turns.created_at < ?"
             " ORDER BY bm25(turn_words), turns.id DESC LIMIT ?",
             " OR ".join(f'"{word}"' for word in wanted),
             exclude,
@@ -164,7 +193,8 @@ class Sessions:
 
     def around(self, turn_id: int) -> list[Past]:
         """这一轮所在的那一支里，全部答完的问答；没有这一轮时返回空列表。"""
-        found = self._query("SELECT session_id, title FROM turns JOIN sessions ON sessions.id = session_id WHERE turns.id = ?", turn_id)
+        sql = "SELECT session_id, title FROM turns JOIN sessions ON sessions.id = session_id WHERE turns.id = ? AND deleted_at IS NULL"
+        found = self._query(sql, turn_id)
         if not found:
             return []
         (latest,) = self._query("SELECT max(id) FROM turns WHERE session_id = ?", found[0]["session_id"])[0]
@@ -181,7 +211,7 @@ class Sessions:
             self._db.execute("BEGIN IMMEDIATE")  # 网页和 API 是两个进程，不能同时占到同一个
             rows = self._db.execute(
                 "SELECT turns.*, title FROM turns JOIN sessions ON sessions.id = session_id LEFT JOIN tidied ON turn_id = turns.id"
-                " WHERE answer IS NOT NULL AND stop_reason != 'compact' AND result IS NULL AND coalesce(attempts, 0) < ?"
+                " WHERE deleted_at IS NULL AND answer IS NOT NULL AND stop_reason != 'compact' AND result IS NULL AND coalesce(attempts, 0) < ?"
                 f" AND session_id NOT IN (SELECT session_id FROM turns JOIN tidied ON turn_id = turns.id WHERE {busy})"
                 " ORDER BY turns.id",
                 (MAX_ATTEMPTS, _expired(now)),
@@ -244,6 +274,10 @@ class Sessions:
                 )
             turns.append(Turn(row["id"], _local_date(row["created_at"]), row["question"], run))
         return turns
+
+    def _change(self, sql: str, *values: Any) -> None:
+        with self._lock, self._db:
+            self._db.execute(sql, values)
 
     def _query(self, sql: str, *values: Any) -> list[sqlite3.Row]:
         with self._lock:

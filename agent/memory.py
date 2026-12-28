@@ -111,7 +111,8 @@ TABLE = """
 CREATE TABLE IF NOT EXISTS memory_versions (
     file TEXT NOT NULL, version INTEGER NOT NULL,
     content TEXT NOT NULL,  -- 空字符串表示已经删除
-    session_id TEXT, quote TEXT, said_on TEXT,  -- 来自哪次会话的哪句话；都为空表示用户直接改了文件，或者恢复了旧版本
+    origin TEXT NOT NULL,  -- 怎么改的：对话、自动整理、手动修改、撤销或恢复
+    session_id TEXT, quote TEXT, said_on TEXT,  -- 来自哪次会话的哪句话，手动改的没有
     created_at TEXT NOT NULL,
     PRIMARY KEY (file, version)
 )
@@ -124,6 +125,15 @@ class Loaded:
 
     text: str
     versions: dict[str, int]
+
+
+@dataclass
+class Version:
+    version: int
+    date: str
+    origin: str
+    quote: str | None
+    content: str  # 空的表示删除
 
 
 class Memory:
@@ -152,12 +162,13 @@ class Memory:
         """每份文件现在的版本号，包括删掉的。"""
         with self._open() as db:
             files = {file for (file,) in db.execute("SELECT DISTINCT file FROM memory_versions")}
-            return {file: self._current(db, file)[1] for file in sorted(files | set(self._files()))}
+            return {file: self._current(db, file)[1] for file in sorted(files | set(self.files()))}
 
     def news(self, file: str, known: int, session_id: str) -> str:
         """从 known 版本以后的变化，写成给模型看的一段；都是这个会话自己记的就不用说，原话还在上下文里。"""
         with self._open() as db:
             text, version = self._current(db, file)
+            known = known if known <= version else 0  # 彻底删除后又新建的，版本号重新从 1 开始
             rows = db.execute("SELECT session_id FROM memory_versions WHERE file = ? AND version > ?", (file, known)).fetchall()
         if all(source == session_id for (source,) in rows):
             return ""
@@ -169,11 +180,9 @@ class Memory:
         removed, added = self.change(file, known, version)
         return "\n".join([f"{head}：", *(f"去掉 {line}" for line in removed), *(f"加上 {line}" for line in added)])
 
-    def write(self, file: str, version: int, old: str, new: str, source: tuple[str, str, str]) -> int:
+    def write(self, file: str, version: int, old: str, new: str, source: tuple[str, str, str], origin: str = "对话") -> int:
         """把 old 换成 new，没有 old 时加在末尾。返回新的版本号。source 是会话、用户原话和说话日期。"""
         kind, new = _kind(file), new.strip()
-        if SECRET.search(new):
-            raise ValueError("内容里像是有密钥或密码，不能记")
         with self._open() as db:
             text = self._checked(db, file, version)
             if old and text.count(old) != 1:
@@ -183,21 +192,50 @@ class Memory:
             if new and new in text and new not in old:
                 raise ValueError("已经有一样的内容，不用再写")
             if kind.append and new:
-                month = Path(file).stem
-                if not all(re.match(rf"- {month}-\d\d ", line) for line in new.split("\n")):
-                    raise ValueError(f"{file} 里每条都要以“- {month}-日 ”开头")
                 new += f"（会话 {source[0][:8]}）" if "（会话 " not in new else ""
             text = text.replace(old, new) if old else f"{text}\n{new}" if text else new
             text = re.sub(r"\n{3,}", "\n\n", text).strip()
-            if kind.load == "index" and not kind.append and text and not text.startswith("# "):
-                raise ValueError("第一行要写成“# 名称：一句话说明现状”")
-            return self._save(db, file, text, *source)
+            _check(file, text)
+            return self._save(db, file, text, origin, *source)
 
-    def delete(self, file: str, version: int, source: tuple[str, str, str]) -> int:
+    def edit(self, file: str, version: int, text: str) -> int:
+        """用户在网页上改了整份内容，改成空的就是删除。"""
+        text = text.replace("\r\n", "\n").strip()
+        _check(file, text)
+        with self._open() as db:
+            self._checked(db, file, version)
+            return self._save(db, file, text, "手动修改")
+
+    def history(self, file: str) -> list[Version]:
+        """全部版本，新的在前。"""
+        _kind(file)
+        with self._open() as db:
+            rows = db.execute(
+                "SELECT version, created_at, origin, quote, content FROM memory_versions WHERE file = ? ORDER BY version DESC", (file,)
+            ).fetchall()
+        return [Version(version, datetime.datetime.fromisoformat(at).astimezone().date().isoformat(), *rest) for version, at, *rest in rows]
+
+    def deleted(self) -> list[tuple[str, int, str]]:
+        """回收站里的文件：名称、删除前的版本号和删除时间，最近删的在前。"""
+        self.versions()  # 用户直接删掉的文件也算
+        with self._open() as db:
+            return db.execute(
+                "SELECT file, version - 1, created_at FROM memory_versions AS last WHERE content = ''"
+                " AND version = (SELECT max(version) FROM memory_versions WHERE file = last.file) ORDER BY created_at DESC"
+            ).fetchall()
+
+    def purge(self, file: str) -> None:
+        """彻底清除一份文件的全部版本，只能用于回收站里的文件。"""
+        with self._open() as db:
+            if self._current(db, file)[0]:
+                raise ValueError(f"{file} 不在回收站里")
+            db.execute("DELETE FROM memory_versions WHERE file = ?", (file,))
+
+    def delete(self, file: str, version: int, source: tuple[str, str, str], origin: str = "对话") -> int:
         with self._open() as db:
             if not self._checked(db, file, version):
                 raise ValueError(f"没有 {file}")
-            return self._save(db, file, "", *source)
+            return self._save(db, file, "", origin, *source)
 
     def change(self, file: str, before: int, after: int) -> tuple[list[str], list[str]]:
         """两个版本之间，去掉了和加上了哪些行。"""
@@ -210,19 +248,20 @@ class Memory:
         with self._open() as db:
             if self._current(db, file)[1] != after:
                 raise ValueError(f"{file} 后来又改过，不能直接撤销")
-            self._save(db, file, self._version(db, file, before))
+            self._save(db, file, self._version(db, file, before), "撤销或恢复")
 
     def restore(self, file: str, version: int) -> None:
         """恢复成以前的某个版本，也可以用来找回删掉的文件。"""
         with self._open() as db:
             self._current(db, file)  # 用户直接改过文件的话，先存下来
-            self._save(db, file, self._version(db, file, version))
+            self._save(db, file, self._version(db, file, version), "撤销或恢复")
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
         """网页和 API 是两个进程，所以从读文件到写完都占着数据库的写锁，不会互相覆盖。"""
         self._database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self._database, isolation_level=None)) as db:
+            db.execute("PRAGMA secure_delete = ON")  # 彻底清除时用零覆盖
             db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(TABLE)
@@ -239,7 +278,7 @@ class Memory:
         ).fetchone()
         content, version = latest or ("", 0)
         if text != content:  # 用户直接改了文件
-            version = self._record(db, file, text)
+            version = self._record(db, file, text, "手动修改")
         return text, version
 
     def _version(self, db: sqlite3.Connection, file: str, version: int) -> str:
@@ -253,18 +292,18 @@ class Memory:
             raise ValueError(f"{file} 现在是版本 {current}，请按最新内容重新决定怎么写：\n{text or '（没有内容）'}")
         return text
 
-    def _save(self, db: sqlite3.Connection, file: str, text: str, *source: str) -> int:
+    def _save(self, db: sqlite3.Connection, file: str, text: str, origin: str, *source: str) -> int:
         """旧内容这时已经在数据库里。先换文件再记新版本：中途断掉时，下次读取会当成用户改的，补记下来。"""
         self._replace(file, text)
-        version = self._record(db, file, text, *source)
+        version = self._record(db, file, text, origin, *source)
         self._replace(INDEX, self._index())
         return version
 
-    def _record(self, db: sqlite3.Connection, file: str, text: str, *source: str) -> int:
+    def _record(self, db: sqlite3.Connection, file: str, text: str, origin: str, *source: str) -> int:
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         (version,) = db.execute("SELECT coalesce(max(version), 0) + 1 FROM memory_versions WHERE file = ?", (file,)).fetchone()
         db.execute(
-            "INSERT INTO memory_versions VALUES (?, ?, ?, ?, ?, ?, ?)", (file, version, text, *(source or (None,) * 3), now)
+            "INSERT INTO memory_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (file, version, text, origin, *(source or (None,) * 3), now)
         )
         return version
 
@@ -280,7 +319,7 @@ class Memory:
 
     def _index(self) -> str:
         """每份文件一行，由程序从文件生成，所以不会和文件对不上。"""
-        lines, names = [], self._files()
+        lines, names = [], self.files()
         for kind in (kind for kind in KINDS if kind.load == "index"):
             files = [name for name in names if re.fullmatch(kind.path, name)]
             for file in files[-RECENT_MONTHS:] if kind.append else files:
@@ -288,9 +327,20 @@ class Memory:
                 lines.append(f"- {file}：{_summary(file, text)}")
         return "\n".join(lines)
 
-    def _files(self) -> list[str]:
+    def files(self) -> list[str]:
         names = (path.relative_to(self._folder).as_posix() for path in self._folder.rglob("*.md"))
         return sorted(name for name in names if any(re.fullmatch(kind.path, name) for kind in KINDS))
+
+
+def _check(file: str, text: str) -> None:
+    """写进文件之前的检查，对话里记的和用户手动改的都一样。"""
+    kind, month = _kind(file), Path(file).stem
+    if SECRET.search(text):
+        raise ValueError("内容里像是有密钥或密码，不能记")
+    if kind.append and text and not all(re.match(rf"- {month}-\d\d ", line) for line in text.split("\n")):
+        raise ValueError(f"{file} 里每条都要以“- {month}-日 ”开头")
+    if kind.load == "index" and not kind.append and text and not text.startswith("# "):
+        raise ValueError("第一行要写成“# 名称：一句话说明现状”")
 
 
 def _summary(file: str, text: str) -> str:
@@ -317,10 +367,12 @@ class MemoryTools:
         session_id: str,
         said: list[tuple[str, str]],
         settled: Callable[[], Awaitable[None]] | None = None,
+        origin: str = "对话",
     ):
         """saved 是这个会话上次存下的 state，新会话是 None；said 是用户在这次会话里说过的话和日期，从早到晚；
         settled 等后台的整理告一段落。"""
         self._memory, self._session_id, self._said, self._settled = memory, session_id, said, settled
+        self._origin = origin
         self._loaded = Loaded(**saved) if saved else memory.load()
         self.changed: dict[str, tuple[int, int]] = {}  # 这次运行改过的文件，改之前和之后的版本号
 
@@ -358,9 +410,9 @@ class MemoryTools:
         source = (self._session_id, arguments["quote"], self._said_on(arguments["quote"]))
         seen = arguments["version"]
         if name == "memory_delete":
-            version = self._memory.delete(file, seen, source)
+            version = self._memory.delete(file, seen, source, self._origin)
         else:
-            version = self._memory.write(file, seen, arguments.get("old") or "", arguments["new"], source)
+            version = self._memory.write(file, seen, arguments.get("old") or "", arguments["new"], source, self._origin)
         self.changed[file] = (self.changed.get(file, (seen,))[0], version)
         return f"已删除 {file}" if name == "memory_delete" else f"已写入 {file}，现在是版本 {version}"
 
