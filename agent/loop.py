@@ -14,6 +14,7 @@ from openai import AsyncOpenAI
 
 from agent import settings
 from agent.compaction import HISTORY_READ, Compaction, Compactor
+from agent.memory import MemoryTools
 from agent.store import Store, default_store
 from agent.toolbox import Toolbox
 from agent.trace import span
@@ -65,12 +66,16 @@ async def run_agent(
     compaction: Compaction = Compaction(),
     store: Store | None = None,
     token_scale: float = 1.0,
+    memory: MemoryTools | None = None,
 ) -> Run:
     started = time.perf_counter()
     schemas = await toolbox.schemas()
     system = SYSTEM_PROMPT
     if toolbox.instructions:
         system += f"\n知识库说明：\n{toolbox.instructions}\n"
+    if memory:
+        schemas = [*schemas, *memory.schemas]
+        system += memory.prompt
     # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
     system += f"\n今天是 {datetime.date.today().isoformat()}。\n"
 
@@ -133,7 +138,7 @@ async def run_agent(
 
             for call in calls:
                 on_event({"type": "tool", **call["function"]})
-            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, call["function"]) for call in calls))
+            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, memory, call["function"]) for call in calls))
             context.add(
                 *(
                     {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
@@ -158,14 +163,22 @@ async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> 
     raise RuntimeError(f"没有得到完整的摘要，结束原因是 {finish_reason}")
 
 
-async def _run_tool(toolbox: Toolbox, context: Compactor, function: dict[str, str]) -> dict[str, Any]:
+async def _run_tool(
+    toolbox: Toolbox, context: Compactor, memory: MemoryTools | None, function: dict[str, str]
+) -> dict[str, Any]:
     """执行一次工具调用。出错时把原因交给模型，由它决定重试、换工具还是放弃。"""
     name, arguments = function["name"], function["arguments"]
     started = time.perf_counter()
     with span(name, "TOOL", arguments) as current:
         try:
             values = json.loads(arguments or "{}")
-            result, ok = context.read(**values) if name == HISTORY_READ else await toolbox.call(name, values), True
+            if name == HISTORY_READ:
+                result = context.read(**values)
+            elif memory and name in memory.names:
+                result = memory.call(name, values)
+            else:
+                result = await toolbox.call(name, values)
+            ok = True
         except Exception as exc:
             result, ok = f"工具调用失败：{type(exc).__name__}: {exc}", False
         current.set_attribute("output.value", result)

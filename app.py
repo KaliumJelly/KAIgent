@@ -9,8 +9,9 @@ import uuid
 import streamlit as st
 
 from agent import settings
-from agent.loop import Event, Run, run_agent
-from agent.sessions import default_sessions, last_run
+from agent.chat import chat
+from agent.loop import Event, Run
+from agent.sessions import default_sessions
 from agent.toolbox import Toolbox, open_toolbox
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
@@ -26,13 +27,11 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     return loop, toolbox
 
 
-def ask(question: str, previous: Run) -> Run:
+def ask(session_id: str, question: str) -> None:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
-    future = asyncio.run_coroutine_threadsafe(
-        run_agent(question, toolbox, previous.messages, events.put, token_scale=previous.token_scale), loop
-    )
+    future = asyncio.run_coroutine_threadsafe(chat(session_id, question, toolbox, events.put), loop)
     future.add_done_callback(lambda _: events.put(None))
 
     live = st.empty()
@@ -50,7 +49,7 @@ def ask(question: str, previous: Run) -> Run:
         finally:
             future.cancel()  # 用户中途停止时，后台也停下；已经结束的不受影响
     live.empty()
-    return future.result()
+    future.result()  # 运行失败时在这里报错
 
 
 def show(turn_id: int, run: Run) -> None:
@@ -94,8 +93,7 @@ if question := st.chat_input("输入学习或研究问题，例如：解释一�
     with st.chat_message("assistant"):
         st.query_params["session"] = session_id = session_id or uuid.uuid4().hex
         try:
-            turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
-            sessions.finish(turn_id, ask(question, last_run(turns)))
+            ask(session_id, question)
         except Exception as exc:
             st.error(f"运行失败：{type(exc).__name__}: {exc}")
         else:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cache
@@ -23,7 +24,10 @@ TITLE_CHARS = 30
 # keep 和 context 是答完时的上下文，可能已经压缩：前 keep 条和上一个问题的相同，后面接 context。
 # 每次通常只变最后几条，所以不重复存整份。没答完的问题，answer 到 token_scale 都是空的。
 TABLES = """
-CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
+    memory TEXT  -- 会话开始时载入的长期记忆，之后一直用这一份，前面的提示词不变才能命中缓存
+);
 CREATE TABLE IF NOT EXISTS turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -46,6 +50,7 @@ WITH RECURSIVE path AS (
 @dataclass
 class Turn:
     id: int
+    date: str  # 提问那天，按本机时区
     question: str
     run: Run | None  # None 表示没有答完：正在答、出错或者中途退出
 
@@ -84,11 +89,20 @@ class Sessions:
         title = " ".join(question.split())
         title = title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS] + "…"
         with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?)", (session_id, title, now))
+            self._db.execute("INSERT OR IGNORE INTO sessions (id, title, created_at) VALUES (?, ?, ?)", (session_id, title, now))
             return self._db.execute(
                 "INSERT INTO turns (session_id, parent_id, created_at, question) VALUES (?, ?, ?, ?)",
                 (session_id, parent and parent.id, now, question),
             ).lastrowid
+
+    def memory(self, session_id: str, load: Callable[[], str]) -> str:
+        """这个会话用的长期记忆，第一次用时载入。"""
+        saved = self._query("SELECT memory FROM sessions WHERE id = ?", session_id)[0][0]
+        if saved is None:
+            saved = load()
+            with self._lock, self._db:
+                self._db.execute("UPDATE sessions SET memory = ? WHERE id = ?", (saved, session_id))
+        return saved
 
     def finish(self, turn_id: int, run: Run) -> None:
         """一次写入答案和上下文，不会只写一半。"""
@@ -117,7 +131,8 @@ class Sessions:
                     messages=messages,
                     token_scale=row["token_scale"],
                 )
-            turns.append(Turn(row["id"], row["question"], run))
+            date = datetime.fromisoformat(row["created_at"]).astimezone().date().isoformat()
+            turns.append(Turn(row["id"], date, row["question"], run))
         return turns
 
     def _query(self, sql: str, *values: Any) -> list[sqlite3.Row]:

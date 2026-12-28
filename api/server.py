@@ -21,8 +21,8 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from agent import settings
-from agent.loop import Event, run_agent
-from agent.sessions import default_sessions, last_run
+from agent.chat import chat
+from agent.loop import Event
 from agent.toolbox import open_toolbox
 
 logger = logging.getLogger("kaigent.api")
@@ -93,14 +93,9 @@ async def _answer(
     question: str, session_id: str | None, on_event: Callable[[Event], None] = lambda event: None
 ) -> dict[str, Any]:
     session_id = session_id or uuid.uuid4().hex
-    sessions, lock = default_sessions(), LOCKS.setdefault(session_id, asyncio.Lock())
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    async with lock:
-        turns = sessions.load(session_id)
-        previous = last_run(turns)
-        turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
-        run = await run_agent(question, app.state.toolbox, previous.messages, on_event, token_scale=previous.token_scale)
-        sessions.finish(turn_id, run)
+    async with LOCKS.setdefault(session_id, asyncio.Lock()):
+        run = await chat(session_id, question, app.state.toolbox, on_event)
     return {
         "answer": run.answer,
         "session_id": session_id,
