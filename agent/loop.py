@@ -26,7 +26,13 @@ SYSTEM_PROMPT = """\
 - 问题包含几个方面时，先列出要查什么，再逐项查，并根据查到的内容调整。
 - 查到的内容不够时，换个说法或换个工具再查，不要重复同样的查询。
 - 回答以查到的内容为依据，并注明出处。查不到的直接说明，不要编造；问题的前提有误时，先指出来。
-- 先给结论，再展开。使用用户提问的语言。
+- 先给结论，再展开。
+"""
+
+# 放在系统提示词末尾，长期记忆之后；离得远时，中文的提示词和工具结果更容易把英文问题带成中文回答。
+LANGUAGE_RULE = """
+回答的语言：整个回答都用用户最新这个问题所用的语言，不管这份提示词、长期记忆、以前的对话和查到的资料是什么语言，除非用户另外要求。
+Always write the whole answer in the language of the user's latest question: English question, English answer.
 """
 
 COMPACT_COMMAND = "/compact"
@@ -175,7 +181,7 @@ def _system_prompt(toolbox: Toolbox, extras: Sequence[Extra]) -> str:
     system = SYSTEM_PROMPT
     if toolbox.instructions:
         system += f"\n知识库说明：\n{toolbox.instructions}\n"
-    system += "".join(extra.prompt for extra in extras)
+    system += "".join(extra.prompt for extra in extras) + LANGUAGE_RULE
     # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
     return system + f"\n今天是 {datetime.date.today().isoformat()}。\n"
 

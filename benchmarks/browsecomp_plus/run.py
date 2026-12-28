@@ -187,7 +187,7 @@ def use_gateway(complete: Any = None) -> None:
     """
     os.environ["MAGPIE_KEY"] = GATEWAY_KEY
     settings.MODEL, settings.MODEL_BASE_URL, settings.MODEL_KEY = MODEL, GATEWAY, "MAGPIE_KEY"
-    loop.SYSTEM_PROMPT = ""
+    loop.SYSTEM_PROMPT = loop.LANGUAGE_RULE = ""
     loop.complete = recorded(complete or loop.complete)
     loop.Compactor = RecordedCompactor
 
