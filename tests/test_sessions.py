@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from datetime import datetime
 
 import pytest
 
@@ -128,3 +129,10 @@ def test_existing_database_keeps_its_originals(path):
     sessions = Sessions(path)
     sessions.start("会话", "问题", None)
     assert Store(path).load(id) == "旧的原文" and len(Sessions(path).load("会话")) == 1
+
+
+def test_imported_conversations_keep_their_own_time():
+    sessions = Sessions(":memory:")
+    sessions.finish(sessions.start("旧", "以前的问题", None, datetime(2023, 5, 20, 2, 21)), Run("好"))
+    assert [turn.date for turn in sessions.load("旧")] == ["2023-05-20"]
+    assert sessions.search("以前", 5, before="2023-05-20") and not sessions.search("以前", 5, after="2023-05-21")

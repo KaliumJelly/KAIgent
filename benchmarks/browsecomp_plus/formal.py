@@ -91,18 +91,22 @@ class Cell:
     context: int = 0
     last: float = 0.0
 
-    def text(self) -> str:
+    def text(self, unit: str = "题") -> str:
         if self.state != "运行":
             return f"{self.state} {self.done}/{self.total}"
         ago = f"{time.monotonic() - self.last:.0f}s前" if self.last else "刚开始"
-        return f"第{self.done + 1}/{self.total}题 #{self.requests} {self.context / 10_000:.1f}万 {ago}"
+        return f"第{self.done + 1}/{self.total}{unit} #{self.requests} {self.context / 10_000:.1f}万 {ago}"
 
 
 class Control(running.Monitor):
-    """每次请求前后都经过这里：累计费用、决定要不要停、控制同时进行的会话数。"""
+    """每次请求前后都经过这里：累计费用、决定要不要停、控制同时进行的会话数。别的评测也用它，names 是各组的名称。"""
 
-    def __init__(self, budget: float, spent: float, allowed: int, cells: dict[Key, Cell]):
+    units = ("题", "会话")  # 进度里的单位：一小步，一整格
+    hint = "按 Ctrl+C 停下，没跑完的会话下次从头开始"
+
+    def __init__(self, budget: float, spent: float, allowed: int, cells: dict[Key, Cell], names: dict[str, str] | None = None):
         self.budget, self.spent, self.allowed, self.cells = budget, spent, allowed, cells
+        self.names = names or NAMES
         self.reason: str | None = None
         self.running: list[Key] = []
         self.failed = 0
@@ -178,9 +182,9 @@ class Control(running.Monitor):
         if isinstance(error, Stopped):
             return
         self.failed += 1
-        self.event(f"{NAMES[key[0]]} 会话 {key[1]} 出错停下：{error}")
+        self.event(f"{self.names[key[0]]} {self.units[1]} {key[1]} 出错停下：{error}")
         if isinstance(error, running.LowCache) or self.failed >= MAX_FAILED:
-            self.stop(str(error) if isinstance(error, running.LowCache) else f"连续 {self.failed} 个会话出错，最近一次是 {error}")
+            self.stop(str(error) if isinstance(error, running.LowCache) else f"连续 {self.failed} 个{self.units[1]}出错，最近一次是 {error}")
 
 
 class Screen:
@@ -226,16 +230,16 @@ class Screen:
         left = f"，约剩 {clock(elapsed / c.answered * (total - done))}" if c.answered >= 10 and done < total else ""
         filled = round(20 * done / total)
         return (
-            f"{'█' * filled}{'░' * (20 - filled)} {done}/{total} 题 | 会话 {sum(cell.done == cell.total for cell in cells)}/{len(cells)}"
+            f"{'█' * filled}{'░' * (20 - filled)} {done}/{total} {c.units[0]} | {c.units[1]} {sum(cell.done == cell.total for cell in cells)}/{len(cells)}"
             f" | 费用 {c.spent:.2f}/{c.budget:g} 元 | 命中 {c.cached / max(c.input, 1):.1%} | 用时 {clock(elapsed)}{left}"
         )
 
     def lines(self) -> list[str]:
-        cells = self.control.cells
+        cells, names = self.control.cells, self.control.names
         numbers = sorted({number for _, number in cells})
-        rows = [self.summary(), "会话  " + "".join(pad(name, 30) for name in NAMES.values())]
-        rows += [pad(str(number), 6) + "".join(pad(cells[strategy, number].text(), 30) for strategy in NAMES) for number in numbers]
-        note = "按 Ctrl+C 停下，没跑完的会话下次从头开始"
+        rows = [self.summary(), pad(self.control.units[1], 6) + "".join(pad(name, 30) for name in names.values())]
+        rows += [pad(str(number), 6) + "".join(pad(cells[strategy, number].text(self.control.units[0]), 30) for strategy in names) for number in numbers]
+        note = self.control.hint
         if self.control.reason:
             note = f"正在停下：{self.control.reason}"
         elif waiting := self.control.waiting():

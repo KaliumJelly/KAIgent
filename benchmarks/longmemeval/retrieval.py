@@ -7,11 +7,14 @@ uv run python -m benchmarks.longmemeval.retrieval
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import random
+import re
 import sys
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,23 +54,49 @@ def split(items: list[dict[str, Any]]) -> dict[str, list[str]]:
     return json.loads(SPLIT.read_text(encoding="utf-8"))
 
 
+def parse_date(text: str) -> datetime:
+    """数据里的时间，例如 2023/05/20 (Sat) 02:21，当作本机时区。"""
+    return datetime(*map(int, re.findall(r"\d+", text)))
+
+
+def by_date(item: dict[str, Any]) -> list[int]:
+    """各会话从早到晚的下标，原数据不一定按日期排。"""
+    return sorted(range(len(item["haystack_sessions"])), key=lambda index: parse_date(item["haystack_dates"][index]))
+
+
+def import_id(item: dict[str, Any], index: int) -> str:
+    """导入后的会话编号。原来的编号看得出哪些是证据，不能让模型看到；个别题里还有重复的。"""
+    return hashlib.sha256(f"{item['question_id']}/{index}".encode()).hexdigest()[:32]
+
+
+def rounds(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """一问一答算一轮；有的会话以助手开头，那一轮没有问题。"""
+    result: list[list[dict[str, Any]]] = []
+    for message in messages:
+        if message["role"] == "user" or not result:
+            result.append([])
+        result[-1].append(message)
+    return result
+
+
+def import_session(sessions: Sessions, item: dict[str, Any], index: int) -> dict[int, tuple[str, bool]]:
+    """按原来的时间导入一个会话，已经导入过的不重复。返回每一轮属于哪个会话（原来的编号）、是不是证据。"""
+    id, at = import_id(item, index), parse_date(item["haystack_dates"][index])
+    parts, saved = rounds(item["haystack_sessions"][index]), sessions.load(id)
+    ids = [turn.id for turn in saved]
+    for part in parts[len(ids) :]:
+        text = {role: "\n".join(m["content"] for m in part if m["role"] == role) for role in ("user", "assistant")}
+        ids.append(sessions.start(id, text["user"], SimpleNamespace(id=ids[-1]) if ids else None, at))
+        sessions.finish(ids[-1], Run(text["assistant"]))
+    source = item["haystack_session_ids"][index]
+    return {turn: (source, any(m.get("has_answer") for m in part)) for turn, part in zip(ids, parts)}
+
+
 def load_history(sessions: Sessions, item: dict[str, Any]) -> dict[int, tuple[str, bool]]:
-    """导入一题的历史对话，返回每一轮属于哪个会话、是不是证据。"""
+    """从早到晚导入一题的全部历史对话。"""
     turns = {}
-    for session_id, messages in zip(item["haystack_session_ids"], item["haystack_sessions"]):
-        parent = None
-        # 一问一答算一轮；有的会话以助手开头，那一轮没有问题。
-        rounds: list[list[dict[str, Any]]] = []
-        for message in messages:
-            if message["role"] == "user" or not rounds:
-                rounds.append([])
-            rounds[-1].append(message)
-        for messages_of_round in rounds:
-            text = {role: "\n".join(m["content"] for m in messages_of_round if m["role"] == role) for role in ("user", "assistant")}
-            id = sessions.start(session_id, text["user"], parent)
-            sessions.finish(id, Run(text["assistant"]))
-            parent = SimpleNamespace(id=id)
-            turns[id] = (session_id, any(m.get("has_answer") for m in messages_of_round))
+    for index in by_date(item):
+        turns |= import_session(sessions, item, index)
     return turns
 
 

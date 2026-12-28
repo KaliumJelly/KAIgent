@@ -238,12 +238,13 @@ async def complete(
     started, ttft = time.perf_counter(), None
     text, reasoning, calls = [], None, {}
     finish_reason = usage = None
+    # 没有工具时不能传空列表，接口会报错。
+    tools = {"tools": schemas, "tool_choice": "auto" if allow_tools else "none"} if schemas else {}
     with span("model", "LLM", messages[-1]["content"]) as current:
         stream = await _client().chat.completions.create(
             model=settings.MODEL,
             messages=messages,
-            tools=schemas,
-            tool_choice="auto" if allow_tools else "none",
+            **tools,
             max_tokens=settings.MODEL_MAX_TOKENS,
             stream=True,
             stream_options={"include_usage": True},

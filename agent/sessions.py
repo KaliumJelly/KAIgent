@@ -138,9 +138,9 @@ class Sessions:
         """按顺序返回最新一支里的问题；没有这个会话时返回空列表。"""
         return self._path(self._query("SELECT max(id) FROM turns WHERE session_id = ?", session_id)[0][0])
 
-    def start(self, session_id: str, question: str, parent: Turn | None) -> int:
-        """开始答题前先存下问题，中途退出也不会丢。返回这个问题的编号。"""
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    def start(self, session_id: str, question: str, parent: Turn | None, at: datetime | None = None) -> int:
+        """开始答题前先存下问题，中途退出也不会丢。返回这个问题的编号。at 是提问的时间，导入以前的对话时用，不填就是现在。"""
+        now = (at or datetime.now()).astimezone(timezone.utc).isoformat(timespec="seconds")
         title = " ".join(question.split())
         title = title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS] + "…"
         with self._lock, self._db:
