@@ -27,7 +27,7 @@ all three strategies were about equally accurate.
 | Retrieval | Official BM25 index and tools, 5 results per search, 512-token snippets |
 | Changes to retrieval | Snippets start at the best matching passage instead of the document opening; long documents are returned in pages |
 
-These settings differ from the KAIgent defaults, which use a 200,000-token window and fold at 70%.
+KAIgent now uses the same window and thresholds by default, with the aggressive strategy.
 
 ## Results
 
