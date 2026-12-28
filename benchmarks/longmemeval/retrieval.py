@@ -25,7 +25,7 @@ from agent.sessions import Sessions
 DATASETS = Path(__file__).resolve().parents[2] / "datasets"
 DATA = DATASETS / "longmemeval" / "longmemeval_s_cleaned.json"
 SPLIT = DATASETS / "samples" / "longmemeval_split.json"
-SEED, DEBUG, REPORT = 20261227, 30, 100
+SEED, DEBUG, REPORT, EXTRA = 20261227, 30, 100, 100
 CUTS = (5, 10)
 
 
@@ -52,6 +52,39 @@ def split(items: list[dict[str, Any]]) -> dict[str, list[str]]:
             chosen["report"] += ids[debug[kind] :]
         SPLIT.write_text(json.dumps(chosen, indent=1), encoding="utf-8")
     return json.loads(SPLIT.read_text(encoding="utf-8"))
+
+
+def unanswerable(id: str) -> bool:
+    return id.endswith("_abs")
+
+
+def draw_extra(items: list[dict[str, Any]], chosen: dict[str, list[str]]) -> list[str]:
+    """再补 EXTRA 道出成绩的题，和名单里的都不重复。
+
+    连同原来的，各题型的数量和无答案题的总数都和完整题集同比例；补的无答案题按它们在各题型里的分布分配。题型内固定种子随机抽。
+    """
+    types, size = {item["question_id"]: item["question_type"] for item in items}, REPORT + EXTRA
+    have, used = Counter(types[id] for id in chosen["report"]), {*chosen["debug"], *chosen["report"]}
+    without = Counter(kind for id, kind in types.items() if unanswerable(id))
+    missing = round(size * without.total() / len(items)) - sum(map(unanswerable, chosen["report"]))
+    empty, rng, extra = shares(without, missing), random.Random(f"{SEED}/extra"), []
+    for kind, wanted in sorted(shares(Counter(types.values()), size).items()):
+        unused = sorted(id for id in types if types[id] == kind and id not in used)
+        count = empty.get(kind, 0)
+        extra += rng.sample([id for id in unused if unanswerable(id)], count)
+        extra += rng.sample([id for id in unused if not unanswerable(id)], wanted - have[kind] - count)
+    return extra
+
+
+def report200(items: list[dict[str, Any]]) -> list[str]:
+    """原来的 100 道加上补的 100 道。补的题号也写进名单文件，之后一直用那一份。"""
+    chosen = split(items)
+    if "extra" not in chosen:
+        chosen["extra"] = draw_extra(items, chosen)
+        draft = SPLIT.with_suffix(".tmp")
+        draft.write_text(json.dumps(chosen, indent=1), encoding="utf-8")
+        draft.replace(SPLIT)
+    return [*chosen["report"], *chosen["extra"]]
 
 
 def parse_date(text: str) -> datetime:

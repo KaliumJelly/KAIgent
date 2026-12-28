@@ -122,6 +122,10 @@ class Control(running.Monitor):
             return None
         return f"额度用完，等到 {datetime.datetime.fromtimestamp(self._quota_until):%H:%M} 自动继续"
 
+    def status(self) -> list[str]:
+        """总进度下面固定显示的几行，默认没有。"""
+        return []
+
     def stop(self, reason: str) -> None:
         if self.reason is None:
             self.reason = reason
@@ -204,10 +208,10 @@ class Screen:
         if not self.live:
             if time.monotonic() - self._printed >= PLAIN_S:
                 self._printed = time.monotonic()
-                print(self.summary(), flush=True)
+                print("\n".join([self.summary(), *self.control.status()]), flush=True)
             return
         size = shutil.get_terminal_size((100, 30))
-        lines = [fit(line, size.columns - 1) for line in self.lines()][: max(size.lines - 1, 1)]
+        lines = [fit(line, size.columns - 1) for line in self.lines(size.lines - 1)][: max(size.lines - 1, 1)]
         self._clear()
         sys.stdout.write("\n".join(lines) + "\n")
         sys.stdout.flush()
@@ -234,11 +238,18 @@ class Screen:
             f" | 费用 {c.spent:.2f}/{c.budget:g} 元 | 命中 {c.cached / max(c.input, 1):.1%} | 用时 {clock(elapsed)}{left}"
         )
 
-    def lines(self) -> list[str]:
+    def lines(self, height: int | None = None) -> list[str]:
+        """一屏放不下时，只列几条正在进行的，其余的行始终都在。"""
         cells, names = self.control.cells, self.control.names
-        numbers = sorted({number for _, number in cells})
-        rows = [self.summary(), pad(self.control.units[1], 6) + "".join(pad(name, 30) for name in names.values())]
+        numbers, hidden = sorted({number for _, number in cells}), 0
+        fixed = 3 + len(self.control.status())  # 总进度、表头、说明，和 status 里的
+        if height and len(numbers) + fixed > height:
+            active = [n for n in numbers if any(cells[name, n].state not in ("完成", "等待") for name in names)]
+            active = active[: max(height - fixed - 1, 0)]
+            numbers, hidden = active, len(numbers) - len(active)
+        rows = [self.summary(), *self.control.status(), pad(self.control.units[1], 6) + "".join(pad(name, 30) for name in names.values())]
         rows += [pad(str(number), 6) + "".join(pad(cells[strategy, number].text(self.control.units[0]), 30) for strategy in names) for number in numbers]
+        rows += [f"另有 {hidden} {self.control.units[1]}没有列出"] if hidden else []
         note = self.control.hint
         if self.control.reason:
             note = f"正在停下：{self.control.reason}"

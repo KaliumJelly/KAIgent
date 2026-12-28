@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 
 from benchmarks.browsecomp_plus.judge import JUDGE_MODEL
 from benchmarks.browsecomp_plus.run import GATEWAY, GATEWAY_KEY
+from benchmarks.longmemeval.retrieval import unanswerable
 
 _BASE = (
     "I will give you a question, a correct answer, and a response from a model. "
@@ -51,10 +52,6 @@ ABSTENTION = (
     "\n\nQuestion: {}\n\nExplanation: {}\n\nModel Response: {}\n\n"
     "Does the model correctly identify the question as unanswerable? Answer yes or no only."
 )
-
-
-def unanswerable(id: str) -> bool:
-    return id.endswith("_abs")
 
 
 def grading_prompt(item: dict[str, Any], response: str) -> str:
