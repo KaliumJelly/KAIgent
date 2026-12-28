@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import sqlite3
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -50,6 +51,7 @@ ARCHIVE_ID = re.compile(r"(?<![0-9a-zA-Z])[0-9a-f]{12}(?![0-9a-zA-Z])")
 MAX_SOURCES = 10
 SOURCE_CHARS = 200
 OPENING_CHARS = 300
+ITEM_OPENING_CHARS = 120
 
 SUMMARY_PROMPT = """\
 请把上面的对话写成一份摘要。之后这些对话会从上下文里移走，你只能靠这份摘要接着工作。
@@ -76,6 +78,8 @@ SUMMARY_SHARE = 0.1
 
 # 每条消息除正文外的固定开销，包括格式和工具调用的 id，按真实用量估出来的。
 MESSAGE_TOKENS = 50
+# 真实长度和估算长度之比的合理范围，正常在 0.7 到 1.1 之间。
+SCALE_RANGE = (0.3, 3.0)
 
 
 @dataclass(frozen=True)
@@ -85,35 +89,49 @@ class Compaction:
     none：不压缩。
     lazy：上下文超过 trigger 时，一次折叠最近 keep_steps 步之前的全部工具结果；仍然超过，再折叠这几步里读过的。
         其他策略也用它兜底。
-    medium：lazy 之外，超过 long_chars 的工具结果，在模型读过并又走了 keep_steps 步之后折叠。
     aggressive：lazy 之外，每个问题答完后，折叠它的全部工具结果。
 
     这些是一级压缩的做法。后两级对各策略都一样，会丢失细节，所以尽量少压：一级压完仍超过 trigger，从最早的问答开始写成摘要，
     降到 target 就停，至少保留最近 keep_rounds 轮；仍超过 full_trigger，才把全部内容写成摘要。
     """
 
-    strategy: Literal["none", "lazy", "medium", "aggressive"] = settings.COMPACT_STRATEGY
+    strategy: Literal["none", "lazy", "aggressive"] = settings.COMPACT_STRATEGY
     window: int = settings.CONTEXT_WINDOW
     trigger: float = settings.COMPACT_TRIGGER
     target: float = settings.COMPACT_TARGET
     full_trigger: float = settings.COMPACT_FULL_TRIGGER
-    long_chars: int = settings.COMPACT_LONG_CHARS
     keep_steps: int = settings.COMPACT_KEEP_STEPS
     keep_rounds: int = settings.COMPACT_KEEP_ROUNDS
 
 
 class Compactor:
-    """管理一次运行的上下文。tokens 是下一次请求的估计长度，每次收到模型的真实用量后校准。"""
+    """管理一次运行的上下文。
+
+    tokens 是下一次请求的估计长度：按字符估算的长度乘以 scale。scale 是同一份内容的真实长度和估算长度之比，
+    每次收到模型的真实用量后更新；把它带到下一个问题，开始时就等于沿用上次的真实长度，只有新加的内容是估算的。
+    """
 
     def __init__(
-        self, policy: Compaction, store: Store, messages: list[Message], question: int, prefix: str, summarize: Summarize
+        self,
+        policy: Compaction,
+        store: Store,
+        messages: list[Message],
+        question: int,
+        prefix: str,
+        summarize: Summarize,
+        scale: float = 1.0,
     ):
         """question 是当前问题在 messages 里的位置，它前面都是已经答完的问题；prefix 是系统提示词和工具说明。"""
         self._policy, self._store, self._summarize = policy, store, summarize
         self._messages, self._question = messages, question
         self.summary_failed = False
+        self.scale = scale
         self._prefix_tokens = estimate_tokens(prefix + json.dumps(self.schemas, ensure_ascii=False))
-        self.tokens = self._estimate()
+        self._estimated = self._estimate()
+
+    @property
+    def tokens(self) -> int:
+        return round(self._estimated * self.scale)
 
     @property
     def schemas(self) -> list[dict[str, Any]]:
@@ -125,11 +143,14 @@ class Compactor:
 
     def add(self, *messages: Message) -> None:
         self._messages += messages
-        self.tokens += sum(_message_tokens(message) for message in messages)
+        self._estimated += sum(map(_message_tokens, messages))
 
     def add_reply(self, reply: Message, usage: dict[str, int]) -> None:
-        self._messages.append(reply)
-        self.tokens = usage["input"] + usage["output"]
+        self.add(reply)
+        scale = (usage["input"] + usage["output"]) / self._estimated
+        # 差得太离谱说明接口报的用量不可信，沿用之前的比例，否则长度会一直估错，永远不压缩。
+        if SCALE_RANGE[0] <= scale <= SCALE_RANGE[1]:
+            self.scale = scale
 
     async def compact(self, force: bool = False) -> dict[str, Any] | None:
         """每次请求模型之前调用。有内容被压缩时，返回用到第几级、折叠的数量、前后的长度和写摘要的用量。
@@ -167,7 +188,7 @@ class Compactor:
             return ends[-1] if ends else 0
         # 停在明显低于 trigger 的地方，否则每一轮都要重写摘要，缓存也跟着失效。
         for end in ends:
-            after = self.tokens - sum(map(_message_tokens, self._messages[:end])) + self._limit(SUMMARY_LIMIT)
+            after = self.tokens - self._scaled(self._messages[:end]) + self._limit(SUMMARY_LIMIT)
             if after <= policy.target * policy.window:
                 return end
         return end if after <= policy.full_trigger * policy.window else 0
@@ -178,10 +199,13 @@ class Compactor:
         if start <= self._question or start == len(self._messages) - 1:
             return len(self._messages)
         kept = [self._messages[self._question], *self._messages[start:]]
-        after = self._prefix_tokens + self._limit(FULL_SUMMARY_LIMIT) + sum(map(_message_tokens, kept))
+        after = self._prefix_tokens * self.scale + self._limit(FULL_SUMMARY_LIMIT) + self._scaled(kept)
         # 前面没有别的内容时，留着它就什么也没压掉。
         fits = after <= self._policy.full_trigger * self._policy.window and start > 1
         return start if fits else len(self._messages)
+
+    def _scaled(self, messages: list[Message]) -> float:
+        return sum(map(_message_tokens, messages)) * self.scale
 
     def _limit(self, tokens: int) -> int:
         return min(tokens, round(self._policy.window * SUMMARY_SHARE))
@@ -195,8 +219,6 @@ class Compactor:
         # 刚读过的长页面往往马上还要用，折叠太早，模型会再整份读一遍。
         replies = self._replies()
         recent = replies[-1 - policy.keep_steps] if len(replies) > policy.keep_steps else 0
-        if policy.strategy == "medium":
-            folded += self._fold(lambda index, message: index < recent and len(message["content"]) > policy.long_chars)
         if policy.strategy == "aggressive":
             folded += self._fold(lambda index, message: index < self._question)
             self._drop_reasoning()
@@ -230,7 +252,7 @@ class Compactor:
         )
         self._messages[:] = [{"role": "user", "content": summary}, *kept]
         self._question = 1 + max(self._question - end, 0)
-        self.tokens = self._estimate()
+        self._estimated = self._estimate()
         return usage
 
     def read(self, id: str, start: int = 0) -> str:
@@ -279,16 +301,26 @@ class Compactor:
         return f"{note}\nhistory_read 的 id：{id}"
 
     def _drop_reasoning(self) -> None:
+        """删掉旧问题的思考过程。网关会按工具调用的 id 把它补回来，所以 id 也一起换掉，调用和结果仍然对应。"""
+        renamed: dict[str, str] = {}
         for index, message in enumerate(self._messages[: self._question]):
-            if message.get("reasoning_content"):
-                self._replace(index, {key: value for key, value in message.items() if key != "reasoning_content"})
+            if message["role"] == "tool" and message["tool_call_id"] in renamed:
+                self._replace(index, {**message, "tool_call_id": renamed[message["tool_call_id"]]})
+            elif message["role"] == "assistant":
+                renamed = {}
+                if message.get("reasoning_content"):
+                    kept = {key: value for key, value in message.items() if key != "reasoning_content"}
+                    if calls := message.get("tool_calls"):
+                        renamed = {call["id"]: f"call_{uuid.uuid4().hex}" for call in calls}
+                        kept["tool_calls"] = [{**call, "id": renamed[call["id"]]} for call in calls]
+                    self._replace(index, kept)
 
     def _estimate(self) -> int:
         return self._prefix_tokens + sum(_message_tokens(message) for message in self._messages)
 
     def _replace(self, index: int, message: Message) -> None:
         # 换成新的字典，不改动调用方传入的历史。
-        self.tokens += _message_tokens(message) - _message_tokens(self._messages[index])
+        self._estimated += _message_tokens(message) - _message_tokens(self._messages[index])
         self._messages[index] = message
 
 
@@ -332,7 +364,7 @@ def _requested_id(call: dict[str, str]) -> str | None:
 
 
 def _describe(tool: str, content: str) -> str:
-    """由程序提取说明：搜索结果列出每条的标题和来源，其他内容保留开头。"""
+    """由程序提取说明：搜索结果列出每条的标题和来源，没有这些时列出编号和开头；其他内容保留开头。"""
     lines = [f"{NOTE_HEAD} {tool} 的结果，原文共 {len(content)} 字符。"]
     sources = _sources(content)
     if sources:
@@ -363,6 +395,10 @@ def _sources(content: str) -> list[str]:
             where = f"{where} 到 {item['last_id']}"
         if title or where:
             found.append(_one_line("，".join(str(part) for part in (title, where) if part), SOURCE_CHARS))
+        elif document := item.get("docid") or item.get("doc_id") or item.get("document_id"):
+            # 只有文档编号，看不出是什么内容，所以带上开头。
+            text = item.get("snippet") or item.get("text") or item.get("content") or ""
+            found.append(f"{document}：{_one_line(str(text), ITEM_OPENING_CHARS)}")
     return found
 
 

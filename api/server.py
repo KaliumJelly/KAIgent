@@ -34,6 +34,7 @@ MAX_KEPT = 1000
 @dataclass
 class Session:
     messages: list[Message] = field(default_factory=list)
+    token_scale: float = 1.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -101,8 +102,8 @@ async def _answer(
     _keep(SESSIONS, session_id, session)
     # 同一会话的问题按顺序处理，不同会话互不等待。
     async with session.lock:
-        run = await run_agent(question, app.state.toolbox, session.messages, on_event)
-        session.messages = run.messages
+        run = await run_agent(question, app.state.toolbox, session.messages, on_event, token_scale=session.token_scale)
+        session.messages, session.token_scale = run.messages, run.token_scale
     return {
         "answer": run.answer,
         "session_id": session_id,

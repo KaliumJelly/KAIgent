@@ -53,6 +53,8 @@ class Run:
     tools: list[str] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     messages: list[Message] = field(default_factory=list)
+    # 真实 token 数和估算值之比，和 messages 一起传给下一轮，长度才估得准
+    token_scale: float = 1.0
 
 
 async def run_agent(
@@ -62,6 +64,7 @@ async def run_agent(
     on_event: Callable[[Event], None] = lambda event: None,
     compaction: Compaction = Compaction(),
     store: Store | None = None,
+    token_scale: float = 1.0,
 ) -> Run:
     started = time.perf_counter()
     schemas = await toolbox.schemas()
@@ -79,7 +82,7 @@ async def run_agent(
     if not manual:
         messages.append({"role": "user", "content": question})
     prefix = system + json.dumps(schemas, ensure_ascii=False)
-    context = Compactor(compaction, store or default_store(), messages, len(history or []), prefix, summarize)
+    context = Compactor(compaction, store or default_store(), messages, len(history or []), prefix, summarize, token_scale)
     schemas = [*schemas, *context.schemas]
     if manual:
         done = await context.compact(force=True)
@@ -89,7 +92,8 @@ async def run_agent(
             answer = "没有可以压缩的内容。"
         if context.summary_failed:
             answer += "较早的问答没有写成摘要，保留了原文。"
-        return Run(answer, "compact", round(time.perf_counter() - started, 2), messages=messages)
+        elapsed_s = round(time.perf_counter() - started, 2)
+        return Run(answer, "compact", elapsed_s, messages=messages, token_scale=context.scale)
     run = Run(tools=[schema["function"]["name"] for schema in schemas], messages=messages)
 
     def on_text(text: str) -> None:
@@ -138,6 +142,7 @@ async def run_agent(
         root.set_attribute("output.value", run.answer)
 
     run.elapsed_s = round(time.perf_counter() - started, 2)
+    run.token_scale = context.scale
     return run
 
 
