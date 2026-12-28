@@ -113,6 +113,31 @@ def test_bad_content_is_refused(memory, file, old, new, reason):
         memory.write(file, 1 if file == "user.md" else 0, old, new, SOURCE)
 
 
+@pytest.mark.parametrize(
+    ("file", "before", "new", "after"),
+    [
+        ("user.md", "- 喜欢茶\n- 住在杭州", "- 住在杭州\n- 是左撇子", "- 喜欢茶\n- 住在杭州\n- 是左撇子"),
+        ("user.md", "- 喜欢茶", "- 喜欢茶和咖啡", "- 喜欢茶\n- 喜欢茶和咖啡"),
+        ("project/a.md", "# 甲：在做\n\n## 待办\n- 写", "# 甲：在做\n\n## 待办\n- 写\n- 测", "# 甲：在做\n\n## 待办\n- 写\n## 待办\n- 测"),
+        ("project/a.md", "# 甲：在做\n\n## 待办\n- 写", "## 待办\n- 写\n## 决定\n- 用 Go", "# 甲：在做\n\n## 待办\n- 写\n## 决定\n- 用 Go"),
+    ],
+)
+def test_lines_copied_from_the_file_are_not_added_again(memory, file, before, new, after):
+    memory.write(file, 0, "", before, SOURCE)
+    memory.write(file, 1, "", new, SOURCE)
+    assert memory.read(file)[0] == after
+
+
+def test_copied_episodes_are_not_added_again(memory):
+    file, other = "episode/2026-12.md", ("fedcba9876543210", "原话", "2026-12-28")
+    memory.write(file, 0, "", "- 2026-12-01 开会", SOURCE)
+    text = "- 2026-12-01 开会（会话 01234567）\n- 2026-12-02 跑完评测（会话 fedcba98）"
+    memory.write(file, 1, "", "- 2026-12-01 开会（会话 01234567）\n- 2026-12-02 跑完评测", other)
+    assert memory.read(file)[0] == text
+    with pytest.raises(ValueError, match="已经有一样的内容"):
+        memory.write(file, 2, "", "- 2026-12-02 跑完评测\n- 2026-12-01 开会", other)
+
+
 def test_index_is_built_from_the_files(memory, folder):
     memory.write("user.md", 0, "", "- 喜欢茶", SOURCE)
     memory.write("project/青松.md", 0, "", "# 青松：正在写第二版\n\n目标是年底上线", SOURCE)
