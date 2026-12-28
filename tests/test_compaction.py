@@ -488,6 +488,15 @@ def test_agent_reads_back_what_was_folded(model):  # noqa: F811
     assert first.steps[0]["tool_calls"][0]["result"].endswith("芝麻")  # 运行记录里仍是原文
 
 
+def test_finished_questions_are_folded_by_default(model):  # noqa: F811
+    async def lookup():
+        return "资料" * 1000
+
+    model(lambda messages, allow_tools: says("", call("lookup")) if messages[-1]["content"] == "第一问" else says("回答"))
+    second = run("第二问", lookup, run("第一问", lookup).messages)
+    assert folded(second.messages) == [True]
+
+
 def test_context_limit_makes_the_agent_answer(model):  # noqa: F811
     async def lookup():
         return "资料" * 1000

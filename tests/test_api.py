@@ -1,18 +1,21 @@
 import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
+from agent import chat
 from agent.loop import Run
+from agent.sessions import Sessions
 from agent.toolbox import Toolbox
 from api import server
 
 
 @pytest.fixture
 def client(monkeypatch):
-    async def run_agent(question, toolbox, history, on_event, token_scale):
+    async def run_agent(question, toolbox, history, on_event, **options):
         on_event({"type": "text", "text": question})
         await asyncio.sleep(0.05)
         if question == "出错":
@@ -20,7 +23,7 @@ def client(monkeypatch):
         messages = [*history, {"role": "user", "content": question}]
         return Run(answer="|".join(m["content"] for m in messages), messages=messages)
 
-    monkeypatch.setattr(server, "run_agent", run_agent)
+    monkeypatch.setattr(chat, "run_agent", run_agent)
     monkeypatch.setattr(server, "open_toolbox", Toolbox)
     monkeypatch.setattr(server.limiter, "enabled", False)
     monkeypatch.delenv("KAIGENT_API_KEY", raising=False)
@@ -45,6 +48,21 @@ def test_failed_question_does_not_break_the_session(client):
     assert ask(client, "第二问", session_id=session_id).json()["answer"] == "第一问|第二问"
 
 
+def test_session_survives_a_restart(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(chat, "default_sessions", lambda: Sessions(tmp_path / "kaigent.db"))  # 每次重新打开文件
+    session_id = ask(client, "第一问").json()["session_id"]
+    assert ask(client, "出错", session_id=session_id).status_code == 500
+    assert ask(client, "第二问", session_id=session_id).json()["answer"] == "第一问|第二问"
+    turns = Sessions(tmp_path / "kaigent.db").load(session_id)
+    assert [(turn.question, turn.run is None) for turn in turns] == [("第一问", False), ("出错", True), ("第二问", False)]
+
+
+def test_questions_in_one_session_wait_for_each_other(client):
+    with ThreadPoolExecutor() as pool:
+        answers = [reply.json()["answer"] for reply in pool.map(lambda q: ask(client, q, session_id="同一个"), "甲乙丙")]
+    assert sorted(answer.count("|") for answer in answers) == [0, 1, 2]
+
+
 def stream(client, question):
     with client.stream("POST", "/query/stream", json={"question": question}) as response:
         return [json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line]
@@ -61,7 +79,7 @@ def test_stream_ends_with_the_result_or_an_error(client):
 def test_leaving_the_stream_stops_the_run(monkeypatch):
     stopped = []
 
-    async def run_agent(question, toolbox, history, on_event, token_scale):
+    async def run_agent(question, toolbox, history, on_event, **options):
         on_event({"type": "text", "text": "开始"})
         try:
             await asyncio.sleep(10)
@@ -69,7 +87,7 @@ def test_leaving_the_stream_stops_the_run(monkeypatch):
             stopped.append(question)
             raise
 
-    monkeypatch.setattr(server, "run_agent", run_agent)
+    monkeypatch.setattr(chat, "run_agent", run_agent)
     monkeypatch.setattr(server.app.state, "toolbox", None, raising=False)
 
     async def leave_early():

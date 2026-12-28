@@ -4,11 +4,17 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+import uuid
 
 import streamlit as st
 
-from agent import settings
-from agent.loop import Event, Run, run_agent
+import manage
+from agent import settings, trash
+from agent.chat import chat
+from agent.loop import Event, Run
+from agent.memory import default_memory
+from agent.sessions import default_sessions
+from agent.tidy import tidy_later, tidy_on_start
 from agent.toolbox import Toolbox, open_toolbox
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
@@ -21,16 +27,16 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     threading.Thread(target=loop.run_forever, daemon=True).start()
     toolbox = open_toolbox()
     asyncio.run_coroutine_threadsafe(toolbox.schemas(), loop)  # 打开页面时就在后台连接知识库
+    trash.clean()
+    loop.call_soon_threadsafe(tidy_on_start)
     return loop, toolbox
 
 
-def ask(question: str, previous: Run) -> Run:
+def ask(session_id: str, question: str) -> None:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
-    future = asyncio.run_coroutine_threadsafe(
-        run_agent(question, toolbox, previous.messages, events.put, token_scale=previous.token_scale), loop
-    )
+    future = asyncio.run_coroutine_threadsafe(chat(session_id, question, toolbox, events.put), loop)
     future.add_done_callback(lambda _: events.put(None))
 
     live = st.empty()
@@ -48,41 +54,101 @@ def ask(question: str, previous: Run) -> Run:
         finally:
             future.cancel()  # 用户中途停止时，后台也停下；已经结束的不受影响
     live.empty()
-    return future.result()
+    future.result()  # 运行失败时在这里报错
+    loop.call_soon_threadsafe(tidy_later)
 
 
-def show(run: Run) -> None:
+def show(turn_id: int, run: Run) -> None:
     st.markdown(run.answer)
     calls = [(number, call) for number, step in enumerate(run.steps, 1) for call in step["tool_calls"]]
     with st.expander(f"{run.elapsed_s}s，{len(run.steps)} 轮，{len(calls)} 次工具调用，结束原因：{run.stop_reason}"):
-        for number, call in calls:
+        for index, (number, call) in enumerate(calls):
             st.markdown(f"**第 {number} 轮 · {call['name']}** · {call['elapsed_s']}s" + ("" if call["ok"] else " · 失败"))
             st.code(call["arguments"], language="json")
-            st.text_area("结果", call["result"], height=160, key=f"{id(run)}-{id(call)}")
+            st.text_area("结果", call["result"], height=160, key=f"{turn_id}-{index}")
+
+
+def show_tidied(turn_id: int) -> None:
+    """回答后在后台补记了什么，可以撤销。"""
+    memory = default_memory()
+    for change in (sessions.tidy_result(turn_id) or {}).get("changes", []):
+        file = change["file"]
+        removed, added = memory.change(file, change["before"], change["after"])
+        left, right = st.columns([5, 1], vertical_alignment="center")
+        lines = [*(f"- 去掉：{line.lstrip('- ')}" for line in removed), *(f"- 记下：{line.lstrip('- ')}" for line in added)]
+        left.caption(f"记忆 {file}\n\n" + "\n".join(lines))
+        if change.get("undone"):
+            right.caption("已撤销")
+        elif right.button("撤销", key=f"undo-{turn_id}-{file}"):
+            try:
+                memory.undo(file, change["before"], change["after"])
+                sessions.undone(turn_id, file)
+                st.rerun()
+            except ValueError as exc:
+                st.warning(str(exc))
+
+
+@st.fragment(run_every=2)
+def wait_for_tidying(turn_id: int) -> None:
+    if sessions.tidy_result(turn_id) is not None:
+        st.rerun()
+    st.caption("正在整理记忆，可以接着提问")
 
 
 backend()
 
-# 每个浏览器会话有自己的历史，互不影响。
-turns: list[tuple[str, Run]] = st.session_state.setdefault("turns", [])
+sessions = default_sessions()
+# 当前会话写在网址里，刷新页面或重启程序后还能接着聊。
+session_id = st.query_params.get("session")
+managing = "manage" in st.query_params
+
+if st.sidebar.button("新对话", icon=":material/add:", width="stretch"):
+    st.query_params.clear()
+    st.rerun()
+for id, title in sessions.recent():
+    name, remove = st.sidebar.columns([5, 1], vertical_alignment="center")
+    if name.button(title, key=id, type="secondary" if id == session_id else "tertiary", width="stretch"):
+        st.query_params.from_dict({"session": id})
+        st.rerun()
+    if remove.button("", key=f"delete-{id}", icon=":material/delete:", type="tertiary", help="移到回收站，30 天内可以恢复"):
+        sessions.delete(id)
+        if id == session_id:
+            st.query_params.clear()
+        st.rerun()
+if st.sidebar.button("记忆和回收站", icon=":material/settings:", type="secondary" if managing else "tertiary", width="stretch"):
+    st.query_params.from_dict({"manage": "1"})
+    st.rerun()
+
+if managing:
+    manage.show()
+    st.stop()
 
 st.title("🧠 KAIgent")
 st.caption(f"{settings.MODEL} · 知识库、网页和论文搜索")
-if st.sidebar.button("清空当前对话", width="stretch"):
-    turns.clear()
 
-for question, run in turns:
-    st.chat_message("user").markdown(question)
+if session_id and sessions.is_deleted(session_id):
+    st.info("这个会话在回收站里，恢复后才能接着聊。")
+    st.stop()
+turns = sessions.load(session_id) if session_id else []
+
+for turn in turns:
+    st.chat_message("user").markdown(turn.question)
     with st.chat_message("assistant"):
-        show(run)
+        if turn.run:
+            show(turn.id, turn.run)
+            if settings.MEMORY_TIDY and turn.run.stop_reason != "compact":
+                waiting = turn is turns[-1] and sessions.tidy_result(turn.id) is None
+                (wait_for_tidying if waiting else show_tidied)(turn.id)
+        else:
+            st.caption("这个问题没有答完，可以重新问一次。")
 
 if question := st.chat_input("输入学习或研究问题，例如：解释一下 Transformer 的注意力机制"):
     st.chat_message("user").markdown(question)
     with st.chat_message("assistant"):
+        st.query_params["session"] = session_id = session_id or uuid.uuid4().hex
         try:
-            run = ask(question, turns[-1][1] if turns else Run())
+            ask(session_id, question)
         except Exception as exc:
             st.error(f"运行失败：{type(exc).__name__}: {exc}")
         else:
-            turns.append((question, run))
-            show(run)
+            st.rerun()
