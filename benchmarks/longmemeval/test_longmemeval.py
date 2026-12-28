@@ -56,7 +56,7 @@ def remember(messages):
 def start(monkeypatch, tmp_path):
     """返回一个函数，用假模型跑一遍。respond 输入消息，返回正文、工具名和参数。"""
     for module, names in (
-        (loop, ("SYSTEM_PROMPT", "Compactor", "complete", "datetime", "default_store")),
+        (loop, ("SYSTEM_PROMPT", "LANGUAGE_RULE", "Compactor", "complete", "datetime", "default_store")),
         (chat, ("datetime", "default_store", "default_sessions", "default_memory")),
         (tidy, ("TIMEOUT_S", "default_sessions", "default_memory")),
         (settings, ("MODEL", "MODEL_BASE_URL", "MODEL_KEY", "MEMORY_TIDY")),
@@ -66,7 +66,7 @@ def start(monkeypatch, tmp_path):
             monkeypatch.setattr(module, name, getattr(module, name))  # 结束后恢复
     monkeypatch.setattr(running, "RETRY_DELAY_S", 0)
     monkeypatch.setattr(bench.formal, "REFRESH_S", 0.01)
-    seen, prompt = [], loop.SYSTEM_PROMPT
+    seen, prompt, rule = [], loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE
 
     async def judge(item, response):
         return {"id": item["question_id"], "judge": "fake", "correct": "Paris" in response, "raw": ""}
@@ -82,7 +82,7 @@ def start(monkeypatch, tmp_path):
                 reply["tool_calls"] = [{"id": "c", "type": "function", "function": {"name": tool, "arguments": json.dumps(arguments)}}]
             return reply, "tool_calls" if tool else "stop", USED, 0.0
 
-        loop.SYSTEM_PROMPT = prompt
+        loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE = prompt, rule
         bench.isolate(complete)
         return asyncio.run(bench.execute([make()], list(modes), tmp_path / name, tmp_path / "t" / "memory", budget, 9))
 
@@ -126,7 +126,7 @@ def test_dates_prompts_and_labels_seen_by_the_model(start):
     assert [messages[0]["content"].strip()[-11:-1] for messages in tidying] == ["2023-03-01", "2023-04-01", "2023-04-02", "2023-05-20"]
     for messages, schemas in ((messages, schemas) for messages, schemas in start.seen if not is_tidy(messages)):
         if schemas:
-            assert "今天是 2023-06-01" in messages[0]["content"] and "web_search" not in json.dumps([messages[0], schemas])
+            assert "今天是 2023-06-01" in messages[0]["content"] and loop.LANGUAGE_RULE in messages[0]["content"] and "web_search" not in json.dumps([messages[0], schemas])
         else:
             assert len(messages) == 1 and "Current Date: 2023/06/01" in messages[0]["content"]
     assert not any(label in json.dumps(messages) for messages, _ in start.seen for label in ("answer_", "has_answer"))
@@ -184,3 +184,8 @@ def test_only_listed_questions_can_be_chosen():
     assert [item["question_id"] for item in bench.choose(items, ["b", "a", "c"], "", 1, "")] == ["b", "c"]
     with pytest.raises(SystemExit):
         bench.choose(items, ["a"], "", None, "d")
+
+
+def test_chinese_in_an_answer_to_an_english_question_is_counted():
+    assert bench.wrong_language("Where do I live?", "你住在 Paris")
+    assert not bench.wrong_language("Where do I live?", "Paris: you said “我住在巴黎”") and not bench.wrong_language("我住在哪？", "你住在巴黎")

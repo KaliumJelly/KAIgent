@@ -20,6 +20,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -105,8 +106,9 @@ _space: contextvars.ContextVar[Space] = contextvars.ContextVar("space")
 def isolate(complete: Any = None) -> None:
     """只在这个进程里，让正式代码使用当前这道题的数据库、记忆和日期，并换成评测用的模型。"""
     prompt = "".join(line for line in loop.SYSTEM_PROMPT.splitlines(True) if not any(word in line for word in RESEARCH))
+    rule = loop.LANGUAGE_RULE
     running.use_gateway(complete)
-    loop.SYSTEM_PROMPT = prompt
+    loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE = prompt, rule
     today = SimpleNamespace(date=SimpleNamespace(today=lambda: _space.get().today))
     loop.datetime = chat.datetime = today
     loop.default_store = chat.default_store = lambda: _space.get().store
@@ -319,6 +321,13 @@ def why(record: dict[str, Any], correct: bool) -> str:
     return "错：没记全也没搜全"
 
 
+def wrong_language(question: str, answer: str) -> bool:
+    """用英文提问，回答里却有中文，引号里引用的原话不算。题目都是英文的，所以只查这一种。"""
+    chinese = re.compile(r"[\u4e00-\u9fff]")
+    answer = re.sub(r"“[^”\n]*”|\"[^\"\n]*\"", "", answer)
+    return bool(chinese.search(answer)) and not chinese.search(question)
+
+
 def detail(r: dict[str, Any], verdicts: dict[str, bool]) -> str:
     tools = " ".join(f"{name}×{count}" for name, count in r["tools"].items()) or "没用工具"
     return (
@@ -332,7 +341,7 @@ def detail(r: dict[str, Any], verdicts: dict[str, bool]) -> str:
 
 def report(items: list[dict[str, Any]], modes: list[str], root: Path) -> str:
     """只有题号和数字。"""
-    ids, details, columns = [item["question_id"] for item in items], [], []
+    ids, details, columns = {item["question_id"]: item["question"] for item in items}, [], []
     for mode in modes:
         records = [row for row in load_jsonl(root / mode / "answers.jsonl") if row["id"] in ids]
         verdicts = {row["id"]: row["correct"] for row in load_jsonl(root / mode / "judgments.jsonl")}
@@ -351,6 +360,7 @@ def report(items: list[dict[str, Any]], modes: list[str], root: Path) -> str:
             "答题费用（元）": f"{answering:.3f}",
             "平均每题（元）": f"{(tidying + answering) / count:.3f}",
             "整理 / 答题请求": f"{sum(r['tidy']['requests'] for r in records)} / {sum(r['requests'] for r in records)}",
+            "回答语言不对": str(sum(wrong_language(ids[r["id"]], r["answer"]) for r in records)),
             "没整理成的轮数": str(sum(r["tidy"]["failed_turns"] for r in records)),
             "答题平均用时": clock(sum(r["elapsed_s"] for r in records) / count),
         })  # fmt: skip
