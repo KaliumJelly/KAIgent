@@ -192,6 +192,8 @@ class Memory:
                 raise ValueError("old 和 new 不能都是空的")
             if new and new in text and new not in old:
                 raise ValueError("已经有一样的内容，不用再写")
+            if new and not old and not (new := _unseen(text, new)):
+                raise ValueError("已经有一样的内容，不用再写")
             if kind.append and new:
                 new += f"（会话 {source[0][:8]}）" if "（会话 " not in new else ""
             text = text.replace(old, new) if old else f"{text}\n{new}" if text else new
@@ -342,6 +344,22 @@ def _check(file: str, text: str) -> None:
         raise ValueError(f"{file} 里每条都要以“- {month}-日 ”开头")
     if kind.load == "index" and not kind.append and text and not text.startswith("# "):
         raise ValueError("第一行要写成“# 名称：一句话说明现状”")
+
+
+def _unseen(text: str, new: str) -> str:
+    """要加在末尾的内容里，文件还没有的行。模型常把旧内容抄一遍再接上新的，直接加会重复。
+    小标题下面有新内容时留着，否则会接到别的标题下面。"""
+    known, kept = {_bare(line) for line in text.split("\n")}, []
+    for line in reversed(new.split("\n")):
+        below = next((row for row in reversed(kept) if row.strip()), "#")
+        if not line.strip() or _bare(line) not in known or (line.startswith("##") and not below.startswith("#")):
+            kept.append(line)
+    return "\n".join(reversed(kept)).strip()
+
+
+def _bare(line: str) -> str:
+    """去掉程序加在 episode 末尾的会话编号，再比较。"""
+    return re.sub(r"（会话 [^）]*）$", "", line.strip())
 
 
 def _summary(file: str, text: str) -> str:

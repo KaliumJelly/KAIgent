@@ -9,7 +9,7 @@
 - search：同样的提示词和工具，但是不整理，长期记忆是空的，只能搜索历史。
 - full：不用记忆，全部历史放进官方的答题提示词，只请求一次。
 
-默认只能用调试题，出成绩的题要写 --split report。屏幕上只有题号和数字；题目、答案和对话只在 datasets/ 和 runs/ 里。
+默认只能用调试题，出成绩的题要写 --split report（100 题）或 report200（再补 100 题）。屏幕上只有题号和数字；题目、答案和对话只在 datasets/ 和 runs/ 里。
 整理结果保存在 runs/<名称>/memory/<题号>/，只改了搜索或答题时，用 --memory-from 旧名称 直接复用。
 """
 from __future__ import annotations
@@ -47,7 +47,9 @@ from benchmarks.browsecomp_plus.formal import Cell, Control, Screen, Stopped, cl
 from benchmarks.browsecomp_plus.judge import cost
 from benchmarks.browsecomp_plus.run import Recorder, append, load_jsonl, share
 from benchmarks.longmemeval import judge as judging
-from benchmarks.longmemeval.retrieval import DATA, by_date, import_id, import_session, load_history, parse_date, split
+from benchmarks.longmemeval.retrieval import (
+    DATA, by_date, import_id, import_session, load_history, parse_date, report200, split, unanswerable,
+)  # fmt: skip
 
 RUNS = Path(__file__).parent / "runs"
 MODES = {"memory": "整理 + 搜索", "search": "只用搜索", "full": "全部历史"}
@@ -116,6 +118,24 @@ def isolate(complete: Any = None) -> None:
     chat.default_memory = tidy.default_memory = lambda: _space.get().memory
     settings.MEMORY_TIDY = True
     tidy.TIMEOUT_S = None  # 等额度的时间也会算进去，所以不限时；单次请求仍然有超时
+
+
+class Board(Control):
+    """进度里另外显示各组答完几题、判对和判错几题。"""
+
+    units, hint = ("步", "题"), "按 Ctrl+C 停下，再运行同一条命令接着跑"
+
+    def __init__(self, *args: Any):
+        super().__init__(*args)
+        self.verdicts: dict[str, Counter[bool]] = {mode: Counter() for mode in self.names}
+
+    def status(self) -> list[str]:
+        lines = []
+        for mode, name in self.names.items():
+            states = [cell.state for (group, _), cell in self.cells.items() if group == mode]
+            right, wrong = self.verdicts[mode][True], self.verdicts[mode][False]
+            lines.append(f"{name}：答完 {states.count('完成')}/{len(states)}，判对 {right}，判错 {wrong}")
+        return lines
 
 
 def new_recorder(id: str) -> Recorder:
@@ -242,7 +262,7 @@ async def answer(item: dict[str, Any], mode: str, root: Path, memory_root: Path,
 
 
 async def answer_all(
-    items: list[dict[str, Any]], modes: list[str], control: Control, screen: Screen, root: Path, memory_root: Path
+    items: list[dict[str, Any]], modes: list[str], control: Control, root: Path, memory_root: Path
 ) -> None:
     async def one(mode: str, number: int, item: dict[str, Any]) -> None:
         key, cell = (mode, number), control.cells[mode, number]
@@ -264,44 +284,45 @@ async def answer_all(
         control.question_done(cell, cell.total)
         cell.state = "完成"
 
-    async def refresh() -> None:
-        while True:
-            screen.draw()
-            await asyncio.sleep(formal.REFRESH_S)
-
-    ticking = asyncio.create_task(refresh())
-    try:
-        await asyncio.gather(*(
-            one(mode, number, item) for number, item in enumerate(items, 1) for mode in modes if control.cells[mode, number].state != "完成"
-        ))  # fmt: skip
-    finally:
-        ticking.cancel()
-        screen.close()
+    await asyncio.gather(*(
+        one(mode, number, item) for number, item in enumerate(items, 1) for mode in modes if control.cells[mode, number].state != "完成"
+    ))  # fmt: skip
 
 
-async def judge_all(items: dict[str, dict[str, Any]], modes: list[str], root: Path) -> int:
-    """判过的跳过，返回没判成的数量。"""
+async def judge_all(items: dict[str, dict[str, Any]], modes: list[str], root: Path, control: Board) -> int:
+    """判过的跳过，返回没判成的数量。额度用完和限流时，和答题一样原地等。"""
     slots, left = asyncio.Semaphore(JUDGES), 0
 
     async def one(mode: str, record: dict[str, Any]) -> None:
         nonlocal left
+        key, attempt = ("判分", f"{mode}/{record['id']}"), 0
+        formal._key.set(key)
         async with slots:
-            for attempt in range(1, running.ATTEMPTS + 1):
-                try:
-                    append(root / mode / "judgments.jsonl", await judging.judge(items[record["id"]], record["answer"]))
+            while True:
+                while not control.reason and (control.waiting() or time.monotonic() < control._retry_at.get(key, 0)):
+                    await asyncio.sleep(formal.REFRESH_S)
+                if control.reason:
+                    left += 1
                     return
+                try:
+                    verdict = await judging.judge(items[record["id"]], record["answer"])
+                    break
                 except Exception as exc:
-                    if attempt == running.ATTEMPTS:
+                    attempt += formal.quota_wait(exc) is None  # 等额度不算重试
+                    delay = control.retry_delay(None, exc, attempt)
+                    if delay is None:
                         left += 1
-                        print(f"{MODES[mode]} {record['id']} 判分失败：{type(exc).__name__}", flush=True)
+                        control.event(f"{MODES[mode]} {record['id']} 判分失败：{type(exc).__name__}")
                         return
-                    await asyncio.sleep(running.RETRY_DELAY_S * attempt)
+                    await asyncio.sleep(delay)
+        append(root / mode / "judgments.jsonl", verdict)
+        control.verdicts[mode][verdict["correct"]] += 1
 
     todo = []
     for mode in modes:
         judged = {row["id"] for row in load_jsonl(root / mode / "judgments.jsonl")}
         todo += [(mode, row) for row in load_jsonl(root / mode / "answers.jsonl") if row["id"] in items and row["id"] not in judged]
-    print(f"判分 {len(todo)} 个答案", flush=True)
+    control.event(f"判分 {len(todo)} 个答案")
     await asyncio.gather(*(one(mode, record) for mode, record in todo))
     return left
 
@@ -312,7 +333,7 @@ def why(record: dict[str, Any], correct: bool) -> str:
         return "对"
     if record["mode"] == "full":
         return "错：看到了全部历史"
-    if judging.unanswerable(record["id"]):
+    if unanswerable(record["id"]):
         return "错：没提过却回答了"
     if max(record["evidence_found"], record["evidence_opened"]) == 1:
         return "错：证据都搜到了"
@@ -398,8 +419,10 @@ async def execute(
     tidy.logger.addHandler(log)
     tidy.logger.propagate = False
     cells = make_cells(items, modes, root, memory_root)
-    control = Control(budget, spent_before(root), min(concurrency, len(cells)), cells, {mode: MODES[mode] for mode in modes})
-    control.units, control.hint = ("步", "题"), "按 Ctrl+C 停下，再运行同一条命令接着跑"
+    control = Board(budget, spent_before(root), min(concurrency, len(cells)), cells, {mode: MODES[mode] for mode in modes})
+    ids = {item["question_id"]: item for item in items}
+    for mode in modes:
+        control.verdicts[mode].update(row["correct"] for row in load_jsonl(root / mode / "judgments.jsonl") if row["id"] in ids)
     screen = Screen(control, live=sys.stdout.isatty())
     running.monitor = control
 
@@ -408,18 +431,27 @@ async def execute(
             raise KeyboardInterrupt
         control.reason = "按了 Ctrl+C"
 
-    previous = signal.signal(signal.SIGINT, interrupt)
+    async def refresh() -> None:
+        while True:
+            screen.draw()
+            await asyncio.sleep(formal.REFRESH_S)
+
+    previous, ticking, left = signal.signal(signal.SIGINT, interrupt), asyncio.create_task(refresh()), 0
     try:
-        await answer_all(items, modes, control, screen, root, memory_root)
+        await answer_all(items, modes, control, root, memory_root)
+        if not control.reason:
+            left = await judge_all(ids, modes, root, control)
     finally:
+        ticking.cancel()
+        screen.close()
         signal.signal(signal.SIGINT, previous)
         tidy.logger.removeHandler(log)
         tidy.logger.propagate = True
         log.close()
     if not control.reason and any(cell.state != "完成" for cell in cells.values()):
         control.reason = "有题出错，没有全部答完"
-    if left := await judge_all({item["question_id"]: item for item in items}, modes, root):
-        control.reason = control.reason or f"{left} 个答案没判成"
+    if left and not control.reason:
+        control.reason = f"{left} 个答案没判成"
     print(report(items, modes, root))
     return control.reason
 
@@ -458,7 +490,7 @@ def choose(items: list[dict[str, Any]], allowed: list[str], types: str, each: in
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("name", help="结果目录名")
-    parser.add_argument("--split", choices=("debug", "report"), default="debug", help="用哪份题，默认调试题")
+    parser.add_argument("--split", choices=("debug", "report", "report200"), default="debug", help="用哪份题，默认调试题")
     parser.add_argument("--types", default="", help="逗号分隔的题型，默认全部")
     parser.add_argument("--each", type=int, help="每种题型最多几题，按名单里的顺序取")
     parser.add_argument("--ids", default="", help="逗号分隔的题号")
@@ -467,6 +499,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=9, help="最多同时进行几道")
     parser.add_argument("--memory-from", default="", help="复用另一个名称下的整理结果")
     parser.add_argument("--dry-run", action="store_true", help="用假模型走一遍，不联网，不写正式结果")
+    parser.add_argument("--check", action="store_true", help="只核对题目、已有结果和网关，不答题")
     args = parser.parse_args()
     modes = args.modes.split(",")
     if set(modes) - set(MODES):
@@ -477,11 +510,21 @@ def main() -> None:
         os.system("")  # 让 Windows 终端识别刷新用的控制符
 
     data = json.loads(DATA.read_text(encoding="utf-8"))
-    items = choose(data, split(data)[args.split], args.types, args.each, args.ids)
+    allowed = report200(data) if args.split == "report200" else split(data)[args.split]
+    items = choose(data, allowed, args.types, args.each, args.ids)
     if not items:
         raise SystemExit("没有选中任何题")
     root = RUNS / args.name
     print(f"{args.split} {len(items)} 题 × {len(modes)} 组，已花 {spent_before(root):.2f} 元，上限 {args.budget:g} 元")
+    if args.check:
+        counts = Counter(item["question_type"] for item in items)
+        print("，".join(f"{kind} {count}" for kind, count in sorted(counts.items())))
+        print(f"没有答案的 {sum(unanswerable(item['question_id']) for item in items)} 题，题号不重复 {len({item['question_id'] for item in items})} 个")
+        for mode in modes:
+            print(f"{MODES[mode]}：已答 {len(load_jsonl(root / mode / 'answers.jsonl'))} 题，已判 {len(load_jsonl(root / mode / 'judgments.jsonl'))} 题")
+        formal.check_gateway()
+        print("网关正常，两个模型都在。没有答题。")
+        return
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         complete = None
         if args.dry_run:

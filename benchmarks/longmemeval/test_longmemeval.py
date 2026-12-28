@@ -1,6 +1,9 @@
 """假模型、假判分，对话都是编的。"""
 import asyncio
+import datetime
 import json
+import time
+from collections import Counter
 
 import pytest
 
@@ -10,6 +13,7 @@ from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.judge import cost
 from benchmarks.longmemeval import judge as judging
 from benchmarks.longmemeval import run as bench
+from benchmarks.longmemeval import retrieval
 from benchmarks.longmemeval.retrieval import by_date, load_history
 
 USED = {"input": 1000, "cached": 0, "output": 100}
@@ -189,3 +193,70 @@ def test_only_listed_questions_can_be_chosen():
 def test_chinese_in_an_answer_to_an_english_question_is_counted():
     assert bench.wrong_language("Where do I live?", "你住在 Paris")
     assert not bench.wrong_language("Where do I live?", "Paris: you said “我住在巴黎”") and not bench.wrong_language("我住在哪？", "你住在巴黎")
+
+
+def failing(monkeypatch, errors):
+    """判分先依次报这些错，之后正常。返回还没报的。"""
+    grade, left = judging.judge, list(errors)
+
+    async def judge(item, response):
+        if left:
+            raise RuntimeError(left.pop(0))
+        return await grade(item, response)
+
+    monkeypatch.setattr(judging, "judge", judge)
+    monkeypatch.setattr(bench.formal, "is_rate_limit", lambda error: "HTTP 429" in str(error))
+    monkeypatch.setattr(bench.formal, "QUOTA_SPARE_S", 0)
+    monkeypatch.setattr(bench.formal, "RATE_DELAY_S", 0)
+    return left
+
+
+def resets_in(seconds):
+    at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=seconds)
+    return f"usage limit reached, resets at {at:%Y-%m-%dT%H:%M:%S.%f}Z"
+
+
+def test_grading_waits_for_the_quota_and_rate_limits(start, monkeypatch, capsys):
+    left = failing(monkeypatch, ["断线", resets_in(0.3), *["HTTP 429"] * 4])
+    began = time.monotonic()
+    assert start(modes=["full"]) is None and not left
+    assert time.monotonic() - began >= 0.25 and len(start.seen) == 1
+    shown = capsys.readouterr().out
+    assert "额度用完" in shown and "判对 1，判错 0" in shown
+
+
+def test_grading_stops_when_the_quota_is_far_away_and_continues_later(start, monkeypatch):
+    left = failing(monkeypatch, [resets_in(100 * 3600)])
+    assert "额度用完" in start(modes=["full"])
+    assert not left and not running.load_jsonl(start.root / "t" / "full" / "judgments.jsonl")
+    assert start(modes=["full"]) is None and len(start.seen) == 1  # 答案还在，只补判分
+    assert len(running.load_jsonl(start.root / "t" / "full" / "judgments.jsonl")) == 1
+
+
+def test_long_progress_keeps_the_totals_and_shows_only_what_is_running():
+    cells = {("full", n): bench.Cell(1, state="完成" if n < 50 else "运行" if n < 80 else "等待") for n in range(200)}
+    control = bench.Board(1, 0, 5, cells, {"full": "全部历史"})
+    control.verdicts["full"].update([True, True, False])
+    screen = bench.Screen(control, live=False)
+    lines = screen.lines(20)
+    assert len(lines) == 20 and "答完 50/200，判对 2，判错 1" in lines[1]
+    assert [line.split()[0] for line in lines[3:18]] == [str(n) for n in range(50, 65)]
+    assert "185" in lines[18] and "Ctrl+C" in lines[19]
+    assert len(screen.lines(300)) == 204  # 放得下就全部列出
+    control._quota_until = time.time() + 60
+    assert "额度用完" in screen.lines(20)[-1]
+
+
+def test_extra_questions_keep_the_proportions_and_never_repeat(monkeypatch, tmp_path):
+    kinds = {"multi-session": 266, "temporal-reasoning": 134, "knowledge-update": 100}
+    items = [make(f"{kind}-{n}{'_abs' if n % 10 == 0 else ''}", kind) for kind, count in kinds.items() for n in range(count)]
+    monkeypatch.setattr(retrieval, "SPLIT", tmp_path / "split.json")
+    before = retrieval.split(items)
+    ids = retrieval.report200(items)
+    saved = json.loads(retrieval.SPLIT.read_text(encoding="utf-8"))
+    assert {key: saved[key] for key in before} == before and ids == [*before["report"], *saved["extra"]]
+    assert len(set(ids)) == 200 and not set(ids) & set(before["debug"])
+    chosen = [item for item in items if item["question_id"] in ids]
+    assert Counter(item["question_type"] for item in chosen) == retrieval.shares(Counter(kinds), 200)
+    assert sum(id.endswith("_abs") for id in ids) == round(200 * sum(id.endswith("_abs") for id in (i["question_id"] for i in items)) / 500)
+    assert retrieval.report200(items) == ids == [*before["report"], *retrieval.draw_extra(items, before)]
