@@ -5,16 +5,15 @@ import asyncio
 import datetime
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Any
+from typing import Any, Protocol
 
 from openai import AsyncOpenAI
 
 from agent import settings
 from agent.compaction import HISTORY_READ, Compaction, Compactor
-from agent.memory import MemoryTools
 from agent.store import Store, default_store
 from agent.toolbox import Toolbox
 from agent.trace import span
@@ -37,6 +36,17 @@ Message = dict[str, Any]
 # 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具。
 # 正文后面又出现 tool，说明那段正文只是过程说明，不是最终答案。
 Event = dict[str, Any]
+
+
+class Extra(Protocol):
+    """只属于这个会话的工具，例如长期记忆。prompt 加进系统提示词，会话中途不能变，否则缓存失效。"""
+
+    schemas: list[dict[str, Any]]
+    prompt: str
+
+    def accepts(self, name: str, arguments: dict[str, Any]) -> bool: ...
+
+    def call(self, name: str, arguments: dict[str, Any]) -> str: ...
 
 
 @dataclass
@@ -66,16 +76,16 @@ async def run_agent(
     compaction: Compaction = Compaction(),
     store: Store | None = None,
     token_scale: float = 1.0,
-    memory: MemoryTools | None = None,
+    extras: Sequence[Extra] = (),
 ) -> Run:
     started = time.perf_counter()
     schemas = await toolbox.schemas()
     system = SYSTEM_PROMPT
     if toolbox.instructions:
         system += f"\n知识库说明：\n{toolbox.instructions}\n"
-    if memory:
-        schemas = [*schemas, *memory.schemas]
-        system += memory.prompt
+    for extra in extras:
+        schemas = [*schemas, *extra.schemas]
+        system += extra.prompt
     # 日期每天会变，放在最后，前面固定的部分才能一直命中缓存。
     system += f"\n今天是 {datetime.date.today().isoformat()}。\n"
 
@@ -138,7 +148,7 @@ async def run_agent(
 
             for call in calls:
                 on_event({"type": "tool", **call["function"]})
-            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, memory, call["function"]) for call in calls))
+            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, extras, call["function"]) for call in calls))
             context.add(
                 *(
                     {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
@@ -164,7 +174,7 @@ async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> 
 
 
 async def _run_tool(
-    toolbox: Toolbox, context: Compactor, memory: MemoryTools | None, function: dict[str, str]
+    toolbox: Toolbox, context: Compactor, extras: Sequence[Extra], function: dict[str, str]
 ) -> dict[str, Any]:
     """执行一次工具调用。出错时把原因交给模型，由它决定重试、换工具还是放弃。"""
     name, arguments = function["name"], function["arguments"]
@@ -172,10 +182,10 @@ async def _run_tool(
     with span(name, "TOOL", arguments) as current:
         try:
             values = json.loads(arguments or "{}")
-            if name == HISTORY_READ:
+            if extra := next((extra for extra in extras if extra.accepts(name, values)), None):
+                result = extra.call(name, values)
+            elif name == HISTORY_READ:
                 result = context.read(**values)
-            elif memory and name in memory.names:
-                result = memory.call(name, values)
             else:
                 result = await toolbox.call(name, values)
             ok = True

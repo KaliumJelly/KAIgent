@@ -1,9 +1,10 @@
-"""在一个会话里回答一个问题：接上以前的上下文，带上长期记忆，答完存下来。网页和 API 都用这一个入口。"""
+"""在一个会话里回答一个问题：接上以前的上下文，带上长期记忆和历史搜索，答完存下来。网页和 API 都用这一个入口。"""
 from __future__ import annotations
 
 import datetime
 from collections.abc import Callable
 
+from agent.history import HistoryTools
 from agent.loop import Event, Run, run_agent
 from agent.memory import MemoryTools, default_memory
 from agent.sessions import default_sessions, last_run
@@ -16,7 +17,7 @@ async def chat(session_id: str, question: str, toolbox: Toolbox, on_event: Calla
     turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
     previous = last_run(turns)
     said = [*((turn.date, turn.question) for turn in turns), (datetime.date.today().isoformat(), question)]
-    tools = MemoryTools(memory, sessions.memory(session_id, memory.load), session_id, said)
-    run = await run_agent(question, toolbox, previous.messages, on_event, token_scale=previous.token_scale, memory=tools)
+    extras = [MemoryTools(memory, sessions.memory(session_id, memory.load), session_id, said), HistoryTools(sessions, session_id)]
+    run = await run_agent(question, toolbox, previous.messages, on_event, token_scale=previous.token_scale, extras=extras)
     sessions.finish(turn_id, run)
     return run

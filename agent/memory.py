@@ -253,7 +253,9 @@ class MemoryTools:
         """loaded 是会话开始时载入的内容，said 是用户在这次会话里说过的话和日期，从早到晚。"""
         self._memory, self._session_id, self._said = memory, session_id, said
         self.prompt = PROMPT.format(loaded=loaded)
-        self.names = {schema["function"]["name"] for schema in SCHEMAS}
+
+    def accepts(self, name: str, arguments: dict[str, Any]) -> bool:
+        return name in [schema["function"]["name"] for schema in SCHEMAS]
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         file = arguments["file"]

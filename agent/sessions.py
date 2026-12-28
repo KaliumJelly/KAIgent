@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS turns (
     keep INTEGER, context TEXT, token_scale REAL
 );
 CREATE INDEX IF NOT EXISTS turns_of_session ON turns (session_id);
+-- 搜索用的索引，rowid 就是 turns.id，内容先经过 _spaced 处理。
+CREATE VIRTUAL TABLE IF NOT EXISTS turn_words USING fts5(question, answer, tokenize = 'porter unicode61');
 """
 PATH = """
 WITH RECURSIVE path AS (
@@ -55,6 +58,17 @@ class Turn:
     run: Run | None  # None 表示没有答完：正在答、出错或者中途退出
 
 
+@dataclass
+class Past:
+    """以前会话里答完的一轮，只有原话，没有工具结果。"""
+
+    id: int
+    date: str
+    title: str
+    question: str
+    answer: str
+
+
 def last_run(turns: list[Turn]) -> Run:
     """接着聊时用的上下文：最后一个答完的问题。没答完的不进上下文，它的工具调用可能缺结果。"""
     return next((turn.run for turn in reversed(turns) if turn.run), Run())
@@ -69,6 +83,10 @@ class Sessions:
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._db.executescript(TABLES)
+        with self._db:  # 加上搜索以前就有的会话
+            missing = "SELECT * FROM turns WHERE answer IS NOT NULL AND id NOT IN (SELECT rowid FROM turn_words)"
+            for row in self._db.execute(missing).fetchall():
+                self._index(row["id"], row["question"], row["answer"])
 
     def recent(self, limit: int = 50) -> list[tuple[str, str]]:
         """最近聊过的会话：编号和标题。"""
@@ -116,6 +134,42 @@ class Sessions:
                 " WHERE id = ?",
                 (run.answer, run.stop_reason, run.elapsed_s, _dump(run.steps), keep, context, run.token_scale, turn_id),
             )
+            (question,) = self._db.execute("SELECT question FROM turns WHERE id = ?", (turn_id,)).fetchone()
+            self._index(turn_id, question, run.answer)
+
+    def search(
+        self, query: str, limit: int, exclude: str = "", after: str | None = None, before: str | None = None
+    ) -> list[Past]:
+        """按关键词搜以前的问答，最相关的在前。after 和 before 是日期，都包含当天；exclude 是不搜的会话。"""
+        if not (wanted := words(query)):
+            return []
+        rows = self._query(
+            "SELECT turns.*, title FROM turn_words JOIN turns ON turns.id = turn_words.rowid JOIN sessions ON sessions.id = session_id"
+            " WHERE turn_words MATCH ? AND session_id != ? AND turns.created_at >= ? AND turns.created_at < ?"
+            " ORDER BY bm25(turn_words), turns.id DESC LIMIT ?",
+            " OR ".join(f'"{word}"' for word in wanted),
+            exclude,
+            _midnight(after) if after else "",
+            _midnight(before, 1) if before else "9999",
+            limit,
+        )
+        return [_past(row, row["title"]) for row in rows]
+
+    def around(self, turn_id: int) -> list[Past]:
+        """这一轮所在的那一支里，全部答完的问答；没有这一轮时返回空列表。"""
+        found = self._query("SELECT session_id, title FROM turns JOIN sessions ON sessions.id = session_id WHERE turns.id = ?", turn_id)
+        if not found:
+            return []
+        (latest,) = self._query("SELECT max(id) FROM turns WHERE session_id = ?", found[0]["session_id"])[0]
+        rows = self._query(PATH, latest)
+        if turn_id not in [row["id"] for row in rows]:  # 在另一支上
+            rows = self._query(PATH, turn_id)
+        return [_past(row, found[0]["title"]) for row in rows if row["answer"] is not None]
+
+    def _index(self, turn_id: int, question: str, answer: str) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO turn_words (rowid, question, answer) VALUES (?, ?, ?)", (turn_id, _spaced(question), _spaced(answer))
+        )
 
     def _path(self, turn_id: int | None) -> list[Turn]:
         turns, messages = [], []
@@ -131,13 +185,41 @@ class Sessions:
                     messages=messages,
                     token_scale=row["token_scale"],
                 )
-            date = datetime.fromisoformat(row["created_at"]).astimezone().date().isoformat()
-            turns.append(Turn(row["id"], date, row["question"], run))
+            turns.append(Turn(row["id"], _local_date(row["created_at"]), row["question"], run))
         return turns
 
     def _query(self, sql: str, *values: Any) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, values).fetchall()
+
+
+def words(query: str) -> list[str]:
+    """搜索词，和索引里的切法一致，去掉重复的。"""
+    return list(dict.fromkeys(re.findall(r"\w+", _spaced(query))))
+
+
+def _spaced(text: str) -> str:
+    """中文没有空格，所以把每段中文切成相邻的两个字和三个字，和 KAIStudy 的关键词检索一样；其他文字由 FTS5 自己分词。"""
+
+    def cut(found: re.Match[str]) -> str:
+        part = found[0]
+        grams = [part[at : at + size] for size in (2, 3) for at in range(len(part) - size + 1)]
+        return f" {' '.join(grams or [part])} "
+
+    return re.sub(r"[\u4e00-\u9fff]+", cut, text.lower())
+
+
+def _past(row: sqlite3.Row, title: str) -> Past:
+    return Past(row["id"], _local_date(row["created_at"]), title, row["question"], row["answer"])
+
+
+def _local_date(created_at: str) -> str:
+    return datetime.fromisoformat(created_at).astimezone().date().isoformat()
+
+
+def _midnight(date: str, days: int = 0) -> str:
+    """本机时区那天零点，换成数据库里用的 UTC。"""
+    return (datetime.fromisoformat(date) + timedelta(days=days)).astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def _dump(value: Any) -> str:
