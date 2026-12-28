@@ -8,7 +8,7 @@ import threading
 import streamlit as st
 
 from agent import settings
-from agent.loop import Event, Message, Run, run_agent
+from agent.loop import Event, Run, run_agent
 from agent.toolbox import Toolbox, open_toolbox
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
@@ -24,11 +24,13 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     return loop, toolbox
 
 
-def ask(question: str, history: list[Message]) -> Run:
+def ask(question: str, previous: Run) -> Run:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
-    future = asyncio.run_coroutine_threadsafe(run_agent(question, toolbox, history, events.put), loop)
+    future = asyncio.run_coroutine_threadsafe(
+        run_agent(question, toolbox, previous.messages, events.put, token_scale=previous.token_scale), loop
+    )
     future.add_done_callback(lambda _: events.put(None))
 
     live = st.empty()
@@ -78,7 +80,7 @@ if question := st.chat_input("输入学习或研究问题，例如：解释一�
     st.chat_message("user").markdown(question)
     with st.chat_message("assistant"):
         try:
-            run = ask(question, turns[-1][1].messages if turns else [])
+            run = ask(question, turns[-1][1] if turns else Run())
         except Exception as exc:
             st.error(f"运行失败：{type(exc).__name__}: {exc}")
         else:

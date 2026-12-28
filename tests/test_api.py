@@ -12,7 +12,7 @@ from api import server
 
 @pytest.fixture
 def client(monkeypatch):
-    async def run_agent(question, toolbox, history, on_event):
+    async def run_agent(question, toolbox, history, on_event, token_scale):
         on_event({"type": "text", "text": question})
         await asyncio.sleep(0.05)
         if question == "出错":
@@ -61,7 +61,7 @@ def test_stream_ends_with_the_result_or_an_error(client):
 def test_leaving_the_stream_stops_the_run(monkeypatch):
     stopped = []
 
-    async def run_agent(question, toolbox, history, on_event):
+    async def run_agent(question, toolbox, history, on_event, token_scale):
         on_event({"type": "text", "text": "开始"})
         try:
             await asyncio.sleep(10)

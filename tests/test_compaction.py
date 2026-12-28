@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from agent import loop
-from agent.compaction import ARCHIVE_ID, NOTE_HEAD, SUMMARY_HEAD, Compaction, Compactor, estimate_tokens
+from agent.compaction import ARCHIVE_ID, NOTE_HEAD, SUMMARY_HEAD, Compaction, Compactor, _message_tokens, estimate_tokens
 from agent.page import PAGE_CHARS
 from agent.store import Store
 from tests.test_loop import FakeToolbox, call, model, says  # noqa: F401  model 是 fixture
@@ -32,7 +32,7 @@ async def no_summary(messages):
 def compactor(messages, question=None, store=None, summarize=no_summary, **policy):
     """默认窗口 1 万，只在 7000 时做一级压缩。"""
     question = len(messages) - 1 if question is None else question
-    limits = {"trigger": 0.7, "full_trigger": 100, "long_chars": 8000, "keep_steps": 0}
+    limits = {"trigger": 0.7, "full_trigger": 100, "keep_steps": 0}
     policy = Compaction(**{"strategy": "lazy", "window": 10_000, **limits, **policy})
     return Compactor(policy, store or Store(":memory:"), messages, question, "", summarize)
 
@@ -87,7 +87,63 @@ def test_questions_answers_and_calls_are_kept_but_old_reasoning_is_dropped():
     for old, new in zip(before, messages, strict=True):
         assert not new.get("reasoning_content")
         if old["role"] != "tool":
-            assert new == {key: value for key, value in old.items() if key != "reasoning_content"}
+            assert without_ids(new) == without_ids({key: value for key, value in old.items() if key != "reasoning_content"})
+
+
+def without_ids(message):
+    calls = [{**call, "id": None} for call in message.get("tool_calls") or []]
+    return {**message, "tool_call_id": None, "tool_calls": calls}
+
+
+def call_ids(messages):
+    """每个工具调用后面紧跟着自己的结果，返回全部编号。"""
+    found = []
+    for index, message in enumerate(messages):
+        ids = [c["id"] for c in message.get("tool_calls") or []]
+        assert [m.get("tool_call_id") for m in messages[index + 1 : index + 1 + len(ids)]] == ids
+        found += ids
+    assert len(set(found)) == len(found) == len(results(messages))
+    return found
+
+
+def parallel_turn(reasoning="想一想"):
+    return [
+        asked("戊", "的问题"),
+        {**says("", call("web_open", id="1"), call("web_open", id="2")), "reasoning_content": reasoning},
+        {"role": "tool", "tool_call_id": "1", "content": "一" * 3000},
+        {"role": "tool", "tool_call_id": "2", "content": "二" * 3000},
+        says("戊的回答"),
+    ]
+
+
+def test_call_ids_change_together_when_old_reasoning_is_dropped():
+    # 前面一轮没有思考内容，编号不换；当前问题也不换
+    messages = [*parallel_turn(""), *turn("甲", "a" * 3000), *parallel_turn(), asked("现在", "的问题")]
+    messages[1]["tool_calls"] = [{**c, "id": f"旧{c['id']}"} for c in messages[1]["tool_calls"]]
+    for message in messages[2:4]:
+        message["tool_call_id"] = "旧" + message["tool_call_id"]
+    now = [{**says("", call("web_open", id="9")), "reasoning_content": "当前的思考"}, {"role": "tool", "tool_call_id": "9", "content": "新"}]
+    before = [*messages, *now]
+    original = json.dumps(before)
+    context = compactor(messages, strategy="aggressive", window=1_000_000)
+    context.add(*now)
+    compact(context)
+    ids = call_ids(messages)
+    assert ids[:2] == ["旧1", "旧2"] and ids[-1] == "9" and messages[-2] == now[0]
+    assert not {"甲", "1", "2"} & set(ids)
+    assert json.dumps(before) == original
+    # 折叠说明按各自的结果写，落盘的原文按编号读得回来
+    for content, char in zip(results(messages)[:5], "一二a一二", strict=True):
+        assert content.startswith(NOTE_HEAD) and context.read(archived_id(content)).startswith(char * 3000)
+    # 再压缩一次，编号不再变
+    compact(context, force=True)
+    assert call_ids(messages) == ids
+
+
+def test_nothing_is_renamed_without_compaction():
+    messages = [*parallel_turn(), asked("现在", "的问题")]
+    before = json.dumps(messages)
+    assert compact(compactor(messages, strategy="none", window=10)) is None and json.dumps(messages) == before
 
 
 def test_history_given_by_the_caller_is_not_modified():
@@ -109,23 +165,6 @@ def test_unread_results_and_current_reasoning_are_protected():
     compact(compactor(messages, question=0, window=1000))
     assert folded(messages) == [True, False, False]
     assert messages[1]["reasoning_content"] == "先打开第一页"
-
-
-def test_medium_folds_long_results_a_few_steps_after_reading():
-    messages = [asked("甲", "的问题"), says("", call("web_open", id="1"), call("web_open", id="2"))]
-    context = compactor(messages, question=0, strategy="medium", window=1_000_000, keep_steps=2)
-    context.add(
-        {"role": "tool", "tool_call_id": "1", "content": "长" * 9000},
-        {"role": "tool", "tool_call_id": "2", "content": "短" * 5000},
-    )
-    done = [compact(context)]
-    for step in ("3", "4", "5"):
-        context.add_reply(says("", call("web_open", id=step)), {"input": 9000, "output": 100})
-        context.add({"role": "tool", "tool_call_id": step, "content": "资料"})
-        done.append(compact(context))
-    # 第一次读到之后，又走了两步才折叠
-    assert done[:3] == [None] * 3 and done[3]["folded"] == 1
-    assert folded(messages) == [True, False, False, False, False]
 
 
 def test_aggressive_folds_every_finished_question():
@@ -222,6 +261,17 @@ def test_note_lists_titles_and_sources(result, expected):
     assert expected in note and "只是目录" in note and "字字" not in note
 
 
+def test_note_keeps_document_ids_and_openings():
+    hits = [{"docid": str(70 + n), "score": 9.5, "snippet": f"---\ntitle: 第{n}篇\n---\n" + "字" * 900} for n in range(5)]
+    messages = [*turn("甲", json.dumps(hits)), asked("乙", "的问题")]
+    context = compactor(messages, window=1)
+    compact(context)
+    note = results(messages)[0]
+    assert all(f"- {70 + n}：--- title: 第{n}篇 --- 字" in note for n in range(5)) and "共 5 条" in note
+    assert len(note) < 1000 and "字" * 121 not in note
+    assert context.read(archived_id(note)).startswith(json.dumps(hits)[:1000])
+
+
 def test_plain_text_note_keeps_the_opening():
     messages = [*turn("甲", "页面标题\n\n正文" + "字" * 3000), asked("乙", "的问题")]
     compact(compactor(messages, window=1000))
@@ -235,6 +285,49 @@ def test_store_survives_a_restart(tmp_path):
 
 def test_token_estimate():
     assert estimate_tokens("a" * 100) == 30 and estimate_tokens("字" * 100) == 60
+
+
+def english(name, chars=10_000):
+    return turn(name, "word " * (chars // 5))
+
+
+def test_real_length_is_carried_into_the_next_question():
+    # 英文实际只有估算的 0.75 倍
+    messages = [*english("a"), *english("b"), asked("c", "?")]
+    first = compactor(messages, window=1_000_000)
+    real = round(first.tokens * 0.75)
+    first.add_reply(says("answer"), {"input": real, "output": 60})
+    assert first.tokens == real + 60 and first.scale == pytest.approx(0.75, abs=0.02)
+    messages.append(asked("d", "?"))
+    second = Compactor(Compaction("lazy"), Store(":memory:"), messages, len(messages) - 1, "", no_summary, first.scale)
+    assert 0 < second.tokens - (real + 60) < 100
+    # 不传比例时，和以前一样按固定系数估
+    assert compactor(messages, window=1_000_000).tokens > 1.2 * real
+
+
+def test_length_after_folding_follows_the_real_scale_and_never_drops_below_the_prefix():
+    messages = [asked("a", "?")]
+    context = Compactor(Compaction("lazy", window=20_000, trigger=0.5, keep_steps=0), Store(":memory:"), messages, 0, "p" * 1000, no_summary)
+    folds = []
+    for step in map(str, range(40)):
+        context.add(says("", call("web_open", id=step)), {"role": "tool", "tool_call_id": step, "content": "word " * 1200})
+        done = compact(context)
+        # 接口报告的真实长度，始终是同一份内容估算值的 0.6 倍
+        real = 0.6 * (300 + sum(map(_message_tokens, messages)))
+        if done:
+            folds.append(done["after"])
+            if len(folds) > 1:
+                assert done["after"] == pytest.approx(real, rel=0.02)
+        assert context.tokens >= 0.6 * 300
+        context.add_reply(says("继续"), {"input": round(real), "output": 30})
+    assert len(folds) > 3
+
+
+@pytest.mark.parametrize("used", [0, 1, 1_000_000])
+def test_implausible_usage_is_ignored(used):
+    context = compactor([asked("a", "?")], question=0)
+    context.add_reply(says("answer"), {"input": used, "output": 0})
+    assert context.scale == 1.0 and context.tokens > 0
 
 
 def summarizer(text="摘要正文"):

@@ -26,7 +26,6 @@ COMPACT_STRATEGY = "lazy"
 COMPACT_TRIGGER = 0.7  # 一级：用到窗口的 70% 时，折叠工具结果
 COMPACT_TARGET = 0.5  # 二级：折叠后仍超过 70%，从最早的问答开始写成摘要，降到 50% 为止
 COMPACT_FULL_TRIGGER = 0.8  # 三级：仍超过 80%，把全部内容写成摘要
-COMPACT_LONG_CHARS = 8_000  # 超过这么多字符的工具结果算长结果
 COMPACT_KEEP_STEPS = 3  # 折叠工具结果时，保留最近几步
 COMPACT_KEEP_ROUNDS = 3  # 把问答写成摘要时，至少保留最近几轮
 
