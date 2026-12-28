@@ -12,11 +12,13 @@ import argparse
 import asyncio
 import contextvars
 import importlib.util
+import itertools
 import json
 import os
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -63,6 +65,10 @@ RETRY_DELAY_S = 5
 SUMMARY_START = SUMMARY_PROMPT.split("\n", 1)[0]
 
 
+class LowCache(TrialStopped):
+    """缓存命中率一直很低，费用会远高于预期。"""
+
+
 class RequestLimit(RuntimeError):
     """这道题用完了请求次数。只结束这一题，其他题照常继续。messages 是到这时为止的对话。"""
 
@@ -97,17 +103,36 @@ class Recorder:
         self.requests.append({**usage, "seconds": round(seconds, 2), "summary": summary, "tools": tools})
         number, share = len(self.requests), usage["cached"] / max(usage["input"], 1)
         size = usage["input"] + usage["output"]
-        print(f"{self.id} 第 {number} 次 上下文 {size:,} 命中 {share:.0%} {seconds:.0f}s {' '.join(tools) or '回答'}", flush=True)
+        monitor.after(self)
         expected = number < CACHE_FROM_REQUEST or number - self._compacted_at <= AFTER_COMPACTION
         self._low = self._low + 1 if share < MIN_CACHED and not expected else 0
         if self._low >= MAX_LOW_CACHED:
-            raise TrialStopped(f"缓存命中率连续 {MAX_LOW_CACHED} 次低于 {MIN_CACHED:.0%}")
+            raise LowCache(f"缓存命中率连续 {MAX_LOW_CACHED} 次低于 {MIN_CACHED:.0%}")
         if self.max_context and size > self.max_context:
             raise TrialStopped(f"上下文超过 {self.max_context:,} token")
         if self.toolbox.most_repeated >= MAX_SAME_SEARCH:
             raise TrialStopped(f"同一个搜索词用了 {self.toolbox.most_repeated} 次")
 
 
+class Monitor:
+    """每次请求前后都会经过这里。默认只打印进度；一键运行时换成 formal.py 里的，另外管费用上限和限流。"""
+
+    async def before(self, recorder: Recorder) -> None:
+        pass
+
+    def after(self, recorder: Recorder) -> None:
+        last, number = recorder.requests[-1], len(recorder.requests)
+        size, share = last["input"] + last["output"], last["cached"] / max(last["input"], 1)
+        tools = " ".join(last["tools"]) or "回答"
+        print(f"{recorder.id} 第 {number} 次 上下文 {size:,} 命中 {share:.0%} {last['seconds']:.0f}s {tools}", flush=True)
+
+    def retry_delay(self, recorder: Recorder, error: Exception, attempt: int) -> float | None:
+        """第 attempt 次出错后等几秒再试，返回 None 表示不再重试。"""
+        print(f"{recorder.id} 请求出错 {attempt}/{ATTEMPTS}：{type(error).__name__}", flush=True)
+        return RETRY_DELAY_S * attempt if attempt < ATTEMPTS else None
+
+
+monitor = Monitor()
 _recorder: contextvars.ContextVar[Recorder] = contextvars.ContextVar("recorder")
 
 
@@ -120,17 +145,18 @@ def recorded(complete: Any) -> Any:
         if not summary and recorder.used_up:
             # 第一条是系统提示词。上一批工具结果都已经在里面，所以每个工具调用都有对应的结果。
             raise RequestLimit([message for message in messages[1:] if message["content"] != loop.LIMIT_NOTICE])
-        for attempt in range(1, ATTEMPTS + 1):
+        for attempt in itertools.count(1):
+            await monitor.before(recorder)
             started = time.perf_counter()
             try:
                 reply, finish_reason, usage, ttft_s = await complete(messages, schemas, allow_tools, on_text)
                 break
             except Exception as exc:
                 recorder.errors.append(f"第 {len(recorder.requests) + 1} 次请求：{type(exc).__name__}: {exc}"[:500])
-                print(f"{recorder.id} 请求出错 {attempt}/{ATTEMPTS}：{type(exc).__name__}", flush=True)
-                if attempt == ATTEMPTS:
-                    raise TrialStopped(f"连续 {ATTEMPTS} 次请求出错：{type(exc).__name__}") from exc
-                await asyncio.sleep(RETRY_DELAY_S * attempt)
+                delay = monitor.retry_delay(recorder, exc, attempt)
+                if delay is None:
+                    raise TrialStopped(f"连续 {attempt} 次请求出错：{type(exc).__name__}") from exc
+                await asyncio.sleep(delay)
         tools = [call["function"]["name"] for call in reply.get("tool_calls") or []]
         recorder.add(usage, time.perf_counter() - started, summary, tools)
         return reply, finish_reason, usage, ttft_s
@@ -152,12 +178,15 @@ class RecordedCompactor(Compactor):
         return done
 
 
-def use_gateway() -> None:
-    """只在这个进程里换成评测用的模型和系统提示词。官方没有系统提示词，循环只会加上当天日期。"""
+def use_gateway(complete: Any = None) -> None:
+    """只在这个进程里换成评测用的模型和系统提示词。官方没有系统提示词，循环只会加上当天日期。
+
+    complete 用来换成假模型，只在演示和测试时传。
+    """
     os.environ["MAGPIE_KEY"] = GATEWAY_KEY
     settings.MODEL, settings.MODEL_BASE_URL, settings.MODEL_KEY = MODEL, GATEWAY, "MAGPIE_KEY"
     loop.SYSTEM_PROMPT = ""
-    loop.complete = recorded(loop.complete)
+    loop.complete = recorded(complete or loop.complete)
     loop.Compactor = RecordedCompactor
 
 
@@ -212,10 +241,20 @@ async def answer(
     return make_record(item, strategy, recorder, run, time.perf_counter() - started, stopped), carried, error
 
 
-async def answer_session(items: list[dict[str, Any]], *args: Any, **options: Any) -> tuple[list[dict[str, Any]], Exception | None]:
-    """依次回答同一个会话里的题，前面的全部历史带到下一题。没答完的题不影响后面的，出错才停。"""
-    records, carried, opened = [], {}, set()
-    for turn, item in enumerate(items, 1):
+async def answer_session(
+    items: list[dict[str, Any]],
+    *args: Any,
+    saved: dict[str, Any] | None = None,
+    on_question: Callable[[dict[str, Any]], None] = lambda state: None,
+    **options: Any,
+) -> tuple[list[dict[str, Any]], Exception | None]:
+    """依次回答同一个会话里的题，前面的全部历史带到下一题。没答完的题不影响后面的，出错才停。
+
+    每答完一题，把可以接着跑的状态交给 on_question；saved 是上次存下的状态，从它后面的题继续。
+    """
+    records, carried = (saved["records"], saved["carried"]) if saved else ([], {})
+    opened = {id for record in records for id in record["opened_docids"]}
+    for turn, item in enumerate(items[len(records) :], len(records) + 1):
         record, carried, error = await answer(item, *args, **carried, **options)
         record.update(
             session=session_id(items),
@@ -227,6 +266,7 @@ async def answer_session(items: list[dict[str, Any]], *args: Any, **options: Any
         records.append(record)
         if error is not None:
             return records, error
+        on_question({"records": records, "carried": carried})
     return records, None
 
 

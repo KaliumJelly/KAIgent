@@ -52,7 +52,9 @@ def bm25_server(log: Path) -> Generator[str, None, None]:
     # pyserini 导入时必须有 OPENAI_API_KEY，给一个假的，也避免用到真的。
     env = {**os.environ, "OPENAI_API_KEY": "placeholder", "HF_HOME": str(SERVER_ENV / "hf-home"), "HF_HUB_OFFLINE": "1"}
     with log.open("ab") as output:
-        process = subprocess.Popen([str(part) for part in command], env=env, stdout=output, stderr=output)
+        # 单独一个进程组：按 Ctrl+C 时先让正在答的题收尾，再由这里关掉服务。
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        process = subprocess.Popen([str(part) for part in command], env=env, stdout=output, stderr=output, creationflags=flags)
         try:
             deadline = time.monotonic() + START_TIMEOUT_S
             while not _listening(port):
