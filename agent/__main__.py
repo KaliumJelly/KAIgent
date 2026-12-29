@@ -9,6 +9,7 @@ import asyncio
 import sys
 
 from agent import cli
+from agent.harness import knowledge
 from agent.harness.commands import Notice, expand, interpret
 from agent.harness.runner import run_agent
 from agent.harness.toolbox import open_toolbox
@@ -29,9 +30,12 @@ async def once(question: str) -> None:
     try:
         if question.startswith("/"):
             await toolbox.schemas()
-            said = interpret(question, toolbox)
+            said = await interpret(question, toolbox)
             if isinstance(said, Notice):
-                print(said.text)
+                text, job = (said.text, None) if said.action != "kb" else await knowledge.command(said.value, toolbox)
+                print(text, flush=True)
+                if job:
+                    await knowledge.follow(toolbox, job, lambda line: print(line, flush=True))
                 return
             question = expand(question, toolbox)
         run = await run_agent(question, toolbox, control=Control(show))

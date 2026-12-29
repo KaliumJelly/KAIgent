@@ -12,7 +12,7 @@ import streamlit as st
 
 import manage
 from agent import settings
-from agent.harness import permission, trash
+from agent.harness import knowledge, permission, trash
 from agent.harness.chat import chat, resume
 from agent.harness.commands import Notice, interpret
 from agent.harness.memory import default_memory
@@ -58,11 +58,17 @@ def level(session_id: str) -> str | None:
 
 def command(session_id: str, text: str) -> str | None:
     """处理“/”开头的命令，返回要问模型的问题；不用问模型时返回 None。"""
-    said = interpret(text, backend()[1], level(session_id))
+    loop, toolbox = backend()
+    said = asyncio.run_coroutine_threadsafe(interpret(text, toolbox, level(session_id)), loop).result()
     if not isinstance(said, Notice):
         return said.question
     if said.action == "think":
         st.session_state[f"think-{session_id}"] = said.value
+    elif said.action == "kb":
+        with st.spinner("正在处理"):
+            shown, _ = asyncio.run_coroutine_threadsafe(knowledge.command(said.value, toolbox), loop).result()
+        st.info(shown.replace("\n", "\n\n"))
+        return None
     elif said.action == "new":
         st.query_params.clear()
         st.rerun()

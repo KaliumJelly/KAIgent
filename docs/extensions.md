@@ -73,8 +73,24 @@ description: 把一篇论文整理成笔记。用户要求读论文、写论文�
 | `/MCP名 问题` | 这个问题优先用它的工具 |
 | `/compact` | 压缩这个会话的上下文 |
 | `/model 名称` | 换模型，名称在 `models.toml` 里 |
-| `/think 等级` | 换思考等级 |
+| `/think 等级` | 换思考等级：default、off、low、medium、high、max |
+| `/kb` | 管理知识库，见下面 |
 | `/new`、`/resume` | 开始新会话；继续没有答完的问题 |
+
+## 知识库
+
+| 命令 | 作用 |
+|---|---|
+| `/kb` | 列出自己上传的资料和处理进度 |
+| `/kb add 文件路径` | 添加一份资料，路径可以带引号和空格 |
+| `/kb remove 名称` | 删除自己上传的资料，会先让你确认 |
+
+- 支持 PDF、Markdown（`.md`、`.mdx`）和 Notebook（`.ipynb`），一份最大 200 MB。
+- PDF 一页大约要 3 秒，处理时可以接着聊，完成后马上能搜到。
+- 解析在本机，向量化会把文字发给 Qwen 接口，需要 `Qwen_API`。
+- 不支持扫描件和有密码的 PDF。内容和已有资料完全一样的不会重复添加。
+- 只能删除自己上传的，原来的资料不能在这里删。
+- 通过 API 使用时，`POST /knowledge` 上传，`GET /knowledge` 列出，`GET /knowledge/jobs/编号` 看进度，`DELETE /knowledge/名称` 删除。KAIgent 在 Docker 里运行时看不到你电脑上的路径，也用这些接口。
 
 ## 命令行
 

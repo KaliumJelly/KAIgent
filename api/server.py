@@ -16,14 +16,14 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing, asynccontextmanager
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from agent.harness import trash
+from agent.harness import knowledge, trash
 from agent.harness.chat import NothingToResume, SessionDeleted
 from agent.harness.commands import Notice, interpret, listed
 from agent.harness.runs import Conflict, Runs
@@ -69,6 +69,12 @@ async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse
 @app.exception_handler(SessionDeleted)
 async def session_deleted(request: Request, exc: SessionDeleted) -> JSONResponse:
     return JSONResponse(status_code=404, content={"error": str(exc)})
+
+
+@app.exception_handler(knowledge.KnowledgeError)
+async def knowledge_refused(request: Request, exc: knowledge.KnowledgeError) -> JSONResponse:
+    status = 503 if isinstance(exc, knowledge.Unavailable) else 409
+    return JSONResponse(status_code=status, content={"error": str(exc)})
 
 
 @app.exception_handler(Conflict)
@@ -140,12 +146,14 @@ def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
         store.popitem(last=False)
 
 
-def _interpret(text: str, session_id: str) -> Notice | str:
+async def _interpret(text: str, session_id: str) -> Notice | str:
     """“/”开头的命令，返回要告诉用户的话；其他的返回要问的问题。"""
-    said = interpret(text, app.state.toolbox, THINKING.get(session_id))
+    said = await interpret(text, app.state.toolbox, THINKING.get(session_id))
     if isinstance(said, Notice):
         if said.action == "think":
             _keep(THINKING, session_id, said.value)
+        if said.action == "kb":
+            return Notice((await knowledge.command(said.value, app.state.toolbox, local=False))[0])
         return said
     return said.question
 
@@ -155,7 +163,7 @@ async def _answer(
 ) -> dict[str, Any]:
     session_id = payload.session_id or uuid.uuid4().hex
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    question = _interpret(payload.question, session_id)
+    question = await _interpret(payload.question, session_id)
     if isinstance(question, Notice):
         text = "这个接口不能用 /new 和 /resume。" if question.action in ("new", "resume") else question.text
         return {"answer": text, "session_id": session_id, "stop_reason": "notice", "elapsed_s": 0.0}
@@ -240,7 +248,7 @@ async def start_run(request: Request, payload: QueryRequest) -> dict[str, str | 
     """在后台开始回答，马上返回。用 /runs/{session_id}/events 看进展。
     “/”开头的命令没有问模型时，notice 是要告诉用户的话，run_id 是空的。"""
     session_id = payload.session_id or uuid.uuid4().hex
-    question = _interpret(payload.question, session_id)
+    question = await _interpret(payload.question, session_id)
     if not isinstance(question, Notice):
         run_id = await app.state.runs.start(session_id, question, payload.thinking or THINKING.get(session_id))
         return {"session_id": session_id, "run_id": run_id, "notice": None}
@@ -284,7 +292,7 @@ async def steer_run(request: Request, session_id: str, payload: SteerRequest) ->
 @limiter.limit(RATE_LIMIT)
 async def queue_question(request: Request, session_id: str, payload: QueueRequest) -> dict[str, Any]:
     """排队：这个问题答完以后作为新问题处理。没有在回答时马上开始。"""
-    question = _interpret(payload.text, session_id)
+    question = await _interpret(payload.text, session_id)
     if isinstance(question, Notice):
         return {"run_id": None, "queued": 0, "notice": question.text}
     return await app.state.runs.queue(session_id, question, payload.thinking or THINKING.get(session_id))
@@ -308,3 +316,31 @@ async def resume_run(request: Request, session_id: str, payload: ResumeRequest) 
 async def decide_write(request: Request, session_id: str, payload: DecideRequest) -> dict[str, Any]:
     """决定一个等待确认的写入：deny、once 或 always。全部决定后自动接着跑。"""
     return await app.state.runs.decide(session_id, payload.step, payload.number, payload.choice)
+
+
+@app.get("/knowledge", dependencies=[Depends(check_api_key)])
+async def knowledge_overview() -> dict[str, Any]:
+    """自己上传的资料（uploads）、总数，以及最近的处理进度（jobs）。"""
+    return await knowledge.overview(app.state.toolbox)
+
+
+@app.post("/knowledge", dependencies=[Depends(check_api_key)])
+@limiter.limit(RATE_LIMIT)
+async def knowledge_upload(request: Request, file: UploadFile) -> dict[str, Any]:
+    """添加一份资料，传完就返回，在后台处理。用返回的 id 查进度。"""
+    return await knowledge.upload(app.state.toolbox, file.filename or "", file.file)
+
+
+@app.get("/knowledge/jobs/{job_id}", dependencies=[Depends(check_api_key)])
+async def knowledge_job(job_id: str) -> dict[str, Any]:
+    """一份资料处理到哪里：state 是 queued、converting、embedding、saving、done 或 failed。"""
+    if (found := await knowledge.job(app.state.toolbox, job_id)) is None:
+        raise HTTPException(status_code=404, detail="没有这个处理进度")
+    return found
+
+
+@app.delete("/knowledge/{name}", dependencies=[Depends(check_api_key)])
+@limiter.limit(RATE_LIMIT)
+async def knowledge_remove(request: Request, name: str) -> dict[str, Any]:
+    """删除一份自己上传的资料，原来的资料不能删。"""
+    return await knowledge.remove(app.state.toolbox, name)

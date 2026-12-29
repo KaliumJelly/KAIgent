@@ -238,7 +238,9 @@ class Connection:
         """连接必须由同一个任务打开和关闭，所以用一个后台任务持有它。"""
         try:
             server = self._server() if inspect.isfunction(self._server) else self._server
-            async with Client(server, read_timeout_seconds=self._timeout or settings.TOOL_TIMEOUT_S) as client:
+            timeout = self._timeout or settings.TOOL_TIMEOUT_S
+            # 结果只当文字用，不用核对结构；核对的话，每次用不公开的管理工具都会多一条警告
+            async with Client(server, read_timeout_seconds=timeout, validate_tool_results=False) as client:
                 ready.set_result(client)
                 await release.wait()
         except Exception as exc:
