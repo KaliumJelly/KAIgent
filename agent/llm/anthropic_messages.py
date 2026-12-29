@@ -126,9 +126,11 @@ def _request(model: Model, messages: list[Message], schemas: list[dict[str, Any]
             add("assistant", _assistant(model, message, fingerprint.hexdigest()))
         elif message["role"] == "tool":
             result = {"type": "tool_result", "tool_use_id": _id(message["tool_call_id"]), "content": message["content"]}
+            if message.get("images"):
+                result["content"] = [*_text(message["content"]), *_images(message)]
             add("user", [result])
         elif message["role"] == "user":
-            add("user", _text(message["content"]))
+            add("user", [*_text(message["content"]), *_images(message)])
     # 缓存到系统提示词和最后一条消息为止。标记不算内容，所以在算完指纹以后才加。
     wire[-1]["content"][-1] = {**wire[-1]["content"][-1], **CACHED}
     request: dict[str, Any] = {"messages": wire}
@@ -167,6 +169,13 @@ def _identity(model: Model) -> str:
 def _text(text: str) -> list[Block]:
     """接口不接受空白的文字块。"""
     return [{"type": "text", "text": text}] if text.strip() else []
+
+
+def _images(message: Message) -> list[Block]:
+    return [
+        {"type": "image", "source": {"type": "base64", "media_type": one["mime"], "data": one["data"]}}
+        for one in message.get("images") or []
+    ]
 
 
 def _id(id: str) -> str:

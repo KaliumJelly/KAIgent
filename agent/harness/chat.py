@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from agent import trace
+from agent.harness import images
 from agent.harness.commands import expand
 from agent.harness.history import HISTORY_SEARCH, HistoryTools
 from agent.harness.memory import MemoryTools, default_memory
@@ -111,6 +112,7 @@ async def _run(
                     if question.startswith("/"):
                         await toolbox.schemas()  # 先连好服务器，才知道 /MCP名 有哪些工具
                     question = (UNFINISHED if stopped else "") + expand(question, toolbox) + remembered.notice()
+                    options["pictures"] = images.marked(turn.question)
             extras = [remembered, HistoryTools(sessions, session_id, searched)]
             if toolbox.skills:
                 extras.append(SkillTools(toolbox.skills))

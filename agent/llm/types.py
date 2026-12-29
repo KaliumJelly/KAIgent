@@ -5,6 +5,7 @@ from typing import Any, NamedTuple
 
 # 对话里的一条消息，用 OpenAI Chat Completions 的写法，数据库里存的也是它。只有某一家能用的内容放在单独的键里，
 # 其他适配器不发送：reasoning_content 是 DeepSeek 等的思考过程，thinking_blocks 见 anthropic_messages.py。
+# 用户消息和工具结果可以有 images：每张是 {"mime": 格式, "data": base64}，由适配器换成各家的写法。数据库里只存编号。
 Message = dict[str, Any]
 
 

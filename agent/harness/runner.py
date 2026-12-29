@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
-from agent.harness import prompts
+from agent.harness import images, prompts
 from agent.harness.compaction import HISTORY_READ, Compaction, Compactor
 from agent.harness.mcp import MCP_PREFIX
 from agent.harness.rules import RULES
@@ -54,6 +54,7 @@ class PromptedContext:
         """schemas 是除 history_read 以外的工具说明。"""
         self.messages = messages
         self._toolbox, self._extras = toolbox, extras
+        self._images: dict[str, dict[str, Any]] = {}  # 已经读过的图片，每一步都要重新发
         self._tools = json.dumps(schemas, ensure_ascii=False)
         self._system = self._prompt()
         self._compactor = Compactor(
@@ -83,7 +84,7 @@ class PromptedContext:
         return self._compactor.summary_failed
 
     def request(self) -> list[Message]:
-        return [{"role": "system", "content": self._system}, *self.messages]
+        return [{"role": "system", "content": self._system}, *images.loaded(self.messages, self._images)]
 
     async def compact(self, force: bool = False) -> dict[str, Any] | None:
         done = await self._compactor.compact(force)
@@ -98,7 +99,7 @@ class PromptedContext:
         return prompts.system_prompt(self._toolbox.instructions, [self._toolbox.prompt, *(extra.prompt for extra in self._extras)])
 
     async def _summarize(self, covered: list[Message]) -> tuple[str, dict[str, int]]:
-        return await _summarize([{"role": "system", "content": self._system}, *covered], self.schemas)
+        return await _summarize([{"role": "system", "content": self._system}, *images.loaded(covered, self._images)], self.schemas)
 
 
 async def run_agent(
@@ -115,16 +116,17 @@ async def run_agent(
     open_from: int | None = None,
     permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
     thinking: str | None = None,
+    pictures: Sequence[str] = (),
 ) -> Run:
     """回答一个问题。填了 resume 就从停下的地方接着跑，不再看 history 和 token_scale。
     history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。
     permit 说明第几步的第几个工具能不能执行，见 permission.py；要等用户决定时抛出 NeedsApproval。
-    thinking 是思考等级，不填就用 models.toml 里的；写摘要时总是用 default。
+    thinking 是思考等级，不填就用 models.toml 里的；写摘要时总是用 default。pictures 是这个问题带的图片编号。
     control 用来接收事件和插话，见 runtime/control.py。"""
     control = control or Control()
     with models.pinned(models.current()), control.running(question):  # 中途换模型，不影响正在跑的
         run = await _run_agent(
-            question, toolbox, history, control, compaction, store, token_scale, extras, saver, resume, open_from, permit, thinking
+            question, toolbox, history, control, compaction, store, token_scale, extras, saver, resume, open_from, permit, thinking, pictures
         )
         control.reason = run.stop_reason
     return run
@@ -144,6 +146,7 @@ async def _run_agent(
     open_from: int | None,
     permit: Callable[[int, int, str], str],
     thinking: str | None,
+    pictures: Sequence[str],
 ) -> Run:
     level = models.current().level(thinking)
     started = time.perf_counter() - (resume.run.elapsed_s if resume else 0)
@@ -157,7 +160,7 @@ async def _run_agent(
     else:
         messages, position = [*(history or [])], len(history or [])
         if not manual:
-            messages.append({"role": "user", "content": question})
+            messages.append(images.attached({"role": "user", "content": question}, [*pictures]))
     store = store or default_store()
     context = PromptedContext(
         compaction or Compaction(), store, messages, position, toolbox, extras, schemas, token_scale, open_from

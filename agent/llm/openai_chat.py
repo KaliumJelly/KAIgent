@@ -13,6 +13,9 @@ from agent.llm.models import Model
 from agent.llm.types import Broken, Message, Reply, StreamEvent, TextDelta, ThinkingDelta, ToolCallStart
 
 
+TOOL_IMAGES = "（上面工具结果里的图片）"
+
+
 @cache
 def _client(base_url: str, key: str) -> AsyncOpenAI:
     # 重试统一在 client.ask 里做，免得两边的次数相乘
@@ -83,14 +86,28 @@ def _outgoing(model: Model, messages: list[Message]) -> list[Message]:
     """
     dropped = {"thinking_blocks"} if model.replay_reasoning else {"thinking_blocks", "reasoning_content"}
     answered = max((at for at, one in enumerate(messages) if one["role"] == "assistant" and not one.get("tool_calls")), default=-1)
-    outgoing = []
+    outgoing, images = [], []
     for at, message in enumerate(messages):
         if dropped & message.keys():
             message = {key: value for key, value in message.items() if key not in dropped}
         if model.replay_reasoning and at > answered and message.get("tool_calls") and "reasoning_content" not in message:
             message = {**message, "reasoning_content": ""}
+        if images and message["role"] != "tool":
+            outgoing.append(_with_images(TOOL_IMAGES, images))
+            images = []
+        if found := message.get("images"):
+            message = {key: value for key, value in message.items() if key != "images"}
+            if message["role"] == "tool":  # 这个接口的工具结果只能是文字，图片放到这一批结果后面
+                images = [*images, *found]
+            else:
+                message = _with_images(message["content"], found)
         outgoing.append(message)
-    return outgoing
+    return [*outgoing, _with_images(TOOL_IMAGES, images)] if images else outgoing
+
+
+def _with_images(text: str, images: list[dict[str, str]]) -> Message:
+    parts = [{"type": "image_url", "image_url": {"url": f"data:{one['mime']};base64,{one['data']}"}} for one in images]
+    return {"role": "user", "content": [{"type": "text", "text": text}, *parts]}
 
 
 def can_retry(error: BaseException) -> bool:

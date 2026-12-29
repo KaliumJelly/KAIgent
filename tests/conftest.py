@@ -8,7 +8,7 @@ os.environ["DS_API"] = "test"
 os.environ["KAIGENT_MODEL"] = ""
 
 from agent import settings
-from agent.harness import chat, mcp, runner, runs, tidy, trash
+from agent.harness import chat, images, mcp, runner, runs, tidy, trash
 from agent.harness.memory import Memory
 from agent.harness.sessions import Sessions
 from agent.harness.store import Store
@@ -22,6 +22,8 @@ def memory_store(monkeypatch, tmp_path):
     for module in (runner, chat, trash):
         monkeypatch.setattr(module, "default_store", lambda: store)
     sessions = Sessions(":memory:")
+    pictures = images.Images(":memory:", tmp_path / "images")
+    monkeypatch.setattr(images, "default_images", lambda: pictures)
     memory = Memory(tmp_path / "memory", tmp_path / "memory.db")
     for module in (chat, runs, tidy, trash):
         monkeypatch.setattr(module, "default_sessions", lambda: sessions)
