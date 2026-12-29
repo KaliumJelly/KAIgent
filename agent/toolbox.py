@@ -1,4 +1,4 @@
-"""工具箱：内置的网页、论文和文件工具，加上 KAIStudy 通过 MCP 提供的知识库工具。"""
+"""工具箱：内置的网页、论文、GitHub 和文件工具，加上 KAIStudy 通过 MCP 提供的知识库工具。"""
 from __future__ import annotations
 
 import logging
@@ -6,8 +6,10 @@ from typing import Any
 
 from agent import settings
 from agent.files import file_read, file_write
+from agent.github import github_read, github_search
 from agent.knowledge import KnowledgeBase
 from agent.page import web_open
+from agent.paper import paper_read
 from agent.search import paper_search, web_search
 
 logger = logging.getLogger(__name__)
@@ -16,6 +18,9 @@ BUILTIN = {
     "web_search": web_search,
     "web_open": web_open,
     "paper_search": paper_search,
+    "paper_read": paper_read,
+    "github_search": github_search,
+    "github_read": github_read,
     "file_read": file_read,
     "file_write": file_write,
 }
@@ -54,8 +59,39 @@ BUILTIN_SCHEMAS = [
     ),
     _schema(
         "paper_search",
-        "在 Semantic Scholar 上找论文，返回标题、作者、年份、引用数和摘要，不含全文。",
+        "在 Semantic Scholar 上找论文，返回标题、作者、年份、引用数、摘要和全文地址（pdf）。要看全文用 paper_read。",
         _query("英文关键词，用具体的术语、算法名或论文标题"),
+    ),
+    _schema(
+        "paper_read",
+        "读论文的 PDF 全文，分段返回，带页码。公式和表格取出来可能是乱的，看不清的不要猜。",
+        {
+            "type": "object",
+            "properties": {
+                "paper": {"type": "string", "description": "arXiv 编号，例如 1706.03762，或 PDF 的网址"},
+                "start": {"type": "integer", "description": "从第几个字符开始读，默认 0"},
+            },
+            "required": ["paper"],
+        },
+    ),
+    _schema(
+        "github_search",
+        "搜索 GitHub 上的公开仓库，返回简介、星数、语言和最近提交日期。",
+        _query("英文关键词，也可以加条件，例如 vector database language:python stars:>1000"),
+    ),
+    _schema(
+        "github_read",
+        "读 GitHub 公开仓库。只填 repo 时返回简介、根目录和 README；填 path 时读那个文件，或列出那个目录。长内容会分段返回。",
+        {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "用户名/仓库名，例如 pytorch/pytorch；也可以直接填仓库或文件的网址"},
+                "path": {"type": "string", "description": "仓库里的文件或目录，例如 docs/index.md"},
+                "ref": {"type": "string", "description": "分支、标签或提交，不填就是默认分支"},
+                "start": {"type": "integer", "description": "从第几个字符开始读，默认 0"},
+            },
+            "required": ["repo"],
+        },
     ),
     _schema(
         "file_read",
@@ -72,7 +108,7 @@ BUILTIN_SCHEMAS = [
         "file_write",
         "把文字写进用户文件夹里的文件，没有就新建。只在用户要求保存、写成文件或修改文件时用。可以同时写几个不同的文件。"
         "长文档分几次写，每次几千字：第一次不填 start，后面每次用上次返回的 start 接着写。"
-        "修改已有的文件前，先用 file_read 读完整份。用户可能会拒绝写入，被拒绝后不要换个写法再试。",
+        "修改已有的文件前，先用 file_read 读完整份。写之前先想好，写完后除非用户要求，不要再重写润色，每次写入都可能要用户确认。用户可能会拒绝写入，被拒绝后不要换个写法再试。",
         {
             "type": "object",
             "properties": {

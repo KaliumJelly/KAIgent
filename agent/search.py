@@ -15,7 +15,7 @@ from agent import settings
 
 WEB_ENDPOINT = "https://api.bochaai.com/v1/web-search"
 PAPER_ENDPOINT = "https://api.semanticscholar.org/graph/v1/paper/search"
-PAPER_FIELDS = "title,authors,year,venue,citationCount,abstract,url"
+PAPER_FIELDS = "title,authors,year,venue,citationCount,abstract,url,externalIds,openAccessPdf"
 MAX_RESULTS = 5
 # Semantic Scholar 的 key 每秒只允许 1 次请求，留出网络波动的余量。
 PAPER_INTERVAL_S = 1.5
@@ -64,9 +64,17 @@ async def paper_search(query: str) -> str:
             "citations": paper.get("citationCount"),
             "abstract": paper.get("abstract"),
             "url": paper.get("url"),
+            "pdf": _pdf(paper),
         }
         for paper in payload.get("data") or []
     )
+
+
+def _pdf(paper: dict[str, Any]) -> str | None:
+    """能免费读全文的地址，交给 paper_read。"""
+    if arxiv := (paper.get("externalIds") or {}).get("ArXiv"):
+        return f"https://arxiv.org/pdf/{arxiv}"
+    return (paper.get("openAccessPdf") or {}).get("url") or None
 
 
 async def _wait_for_paper_slot() -> None:

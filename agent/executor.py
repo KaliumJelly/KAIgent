@@ -42,6 +42,9 @@ RULES = {
     "web_search": SEARCH,
     "paper_search": SEARCH,
     "web_open": Rule(retry_delays_s=(1,)),  # 网址常常是模型猜的，不值得多等
+    "paper_read": Rule(retry_delays_s=(1, 3)),
+    "github_search": Rule(retry_delays_s=(1, 3)),
+    "github_read": Rule(retry_delays_s=(1, 3)),
     "memory_read": Rule(target=_memory),
     "memory_write": Rule(writes=True, target=_memory),
     "memory_delete": Rule(writes=True, target=_memory),
