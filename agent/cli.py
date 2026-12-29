@@ -13,9 +13,9 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from agent.harness import knowledge, trash
+from agent.harness import images, knowledge, trash
 from agent.harness.chat import NothingToResume
-from agent.harness.commands import COMMAND, Notice, interpret, listed
+from agent.harness.commands import COMMAND, Ask, Notice, interpret, listed
 from agent.harness.runs import APPROVAL, RUNNING, Conflict, Runs
 from agent.harness.sessions import default_sessions
 from agent.harness.tidy import tidy_on_start
@@ -87,12 +87,25 @@ class Chat:
         await asyncio.gather(*self._following, return_exceptions=True)
 
     async def _ask(self, text: str) -> None:
-        said = await interpret(text, self._toolbox, self.thinking)
+        said = await self._interpret(text)
         if isinstance(said, Notice):
             await self._notice(said)
             return
         await self._runs.start(self.session_id, said.question, self.thinking)
         self._watch()
+
+    async def _interpret(self, text: str) -> Ask | Notice:
+        """/image 在这里读本机的图片，变成带图片的问题。"""
+        said = await interpret(text, self._toolbox, self.thinking)
+        if isinstance(said, Ask) or said.action != "image":
+            return said
+        try:
+            images.check_model()
+            paths, question = images.parse(said.value)
+            ready = [(path.name, *await asyncio.to_thread(images.prepare, images.read(path))) for path in paths]
+            return Ask(images.ask(question, [images.default_images().add(*one) for one in ready]))
+        except images.ImageError as exc:
+            return Notice(str(exc))
 
     async def _notice(self, notice: Notice) -> None:
         if notice.action == "think":
@@ -133,7 +146,7 @@ class Chat:
     async def _interrupt(self, text: str) -> None:
         """回答过程中的输入：命令、排队或者插话。"""
         queued = text.startswith("+")
-        said = await interpret(text[1:].strip() if queued else text, self._toolbox, self.thinking)
+        said = await self._interpret(text[1:].strip() if queued else text)
         if isinstance(said, Notice):
             if said.action in ("new", "resume"):
                 self._write("正在回答，先按 Ctrl+C 停止。")

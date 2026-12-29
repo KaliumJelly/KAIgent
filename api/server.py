@@ -17,13 +17,13 @@ from contextlib import aclosing, asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from agent.harness import knowledge, trash
+from agent.harness import images, knowledge, trash
 from agent.harness.chat import NothingToResume, SessionDeleted
 from agent.harness.commands import Notice, interpret, listed
 from agent.harness.runs import Conflict, Runs
@@ -77,6 +77,11 @@ async def knowledge_refused(request: Request, exc: knowledge.KnowledgeError) -> 
     return JSONResponse(status_code=status, content={"error": str(exc)})
 
 
+@app.exception_handler(images.ImageError)
+async def image_refused(request: Request, exc: images.ImageError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
 @app.exception_handler(Conflict)
 @app.exception_handler(NothingToResume)
 async def conflict(request: Request, exc: ValueError) -> JSONResponse:
@@ -99,6 +104,7 @@ class QueryRequest(BaseModel):
     session_id: str | None = None
     # 思考等级，不填就用 models.toml 里的。模型不支持的会换成最接近的。
     thinking: Level | None = None
+    images: list[str] = []  # 先用 POST /images 上传，这里填返回的 id
 
 
 class QueryResponse(BaseModel):
@@ -116,6 +122,7 @@ class SteerRequest(BaseModel):
 class QueueRequest(BaseModel):
     text: Text
     thinking: Level | None = None  # 只在马上开始时有用，排队的问题沿用正在回答的
+    images: list[str] = []
 
 
 class StopRequest(BaseModel):
@@ -146,7 +153,7 @@ def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
         store.popitem(last=False)
 
 
-async def _interpret(text: str, session_id: str) -> Notice | str:
+async def _interpret(text: str, session_id: str, attached: list[str]) -> Notice | str:
     """“/”开头的命令，返回要告诉用户的话；其他的返回要问的问题。"""
     said = await interpret(text, app.state.toolbox, THINKING.get(session_id))
     if isinstance(said, Notice):
@@ -155,7 +162,7 @@ async def _interpret(text: str, session_id: str) -> Notice | str:
         if said.action == "kb":
             return Notice((await knowledge.command(said.value, app.state.toolbox, local=False))[0])
         return said
-    return said.question
+    return images.ask(said.question, attached)
 
 
 async def _answer(
@@ -163,7 +170,7 @@ async def _answer(
 ) -> dict[str, Any]:
     session_id = payload.session_id or uuid.uuid4().hex
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    question = await _interpret(payload.question, session_id)
+    question = await _interpret(payload.question, session_id, payload.images)
     if isinstance(question, Notice):
         text = "这个接口不能用 /new 和 /resume。" if question.action in ("new", "resume") else question.text
         return {"answer": text, "session_id": session_id, "stop_reason": "notice", "elapsed_s": 0.0}
@@ -248,7 +255,7 @@ async def start_run(request: Request, payload: QueryRequest) -> dict[str, str | 
     """在后台开始回答，马上返回。用 /runs/{session_id}/events 看进展。
     “/”开头的命令没有问模型时，notice 是要告诉用户的话，run_id 是空的。"""
     session_id = payload.session_id or uuid.uuid4().hex
-    question = await _interpret(payload.question, session_id)
+    question = await _interpret(payload.question, session_id, payload.images)
     if not isinstance(question, Notice):
         run_id = await app.state.runs.start(session_id, question, payload.thinking or THINKING.get(session_id))
         return {"session_id": session_id, "run_id": run_id, "notice": None}
@@ -292,7 +299,7 @@ async def steer_run(request: Request, session_id: str, payload: SteerRequest) ->
 @limiter.limit(RATE_LIMIT)
 async def queue_question(request: Request, session_id: str, payload: QueueRequest) -> dict[str, Any]:
     """排队：这个问题答完以后作为新问题处理。没有在回答时马上开始。"""
-    question = await _interpret(payload.text, session_id)
+    question = await _interpret(payload.text, session_id, payload.images)
     if isinstance(question, Notice):
         return {"run_id": None, "queued": 0, "notice": question.text}
     return await app.state.runs.queue(session_id, question, payload.thinking or THINKING.get(session_id))
@@ -316,6 +323,23 @@ async def resume_run(request: Request, session_id: str, payload: ResumeRequest) 
 async def decide_write(request: Request, session_id: str, payload: DecideRequest) -> dict[str, Any]:
     """决定一个等待确认的写入：deny、once 或 always。全部决定后自动接着跑。"""
     return await app.state.runs.decide(session_id, payload.step, payload.number, payload.choice)
+
+
+@app.post("/images", dependencies=[Depends(check_api_key)])
+@limiter.limit(RATE_LIMIT)
+async def image_upload(request: Request, file: UploadFile) -> dict[str, str]:
+    """上传一张图片，返回 id，提问时放进 images。一天以后还没有用到的，下次启动时清掉。"""
+    data, mime = await asyncio.to_thread(images.prepare, await file.read(images.MAX_BYTES + 1))
+    id = images.default_images().add(file.filename or "", data, mime)
+    return {"id": id, "name": images.default_images().name(id)}
+
+
+@app.get("/images/{image_id}", dependencies=[Depends(check_api_key)])
+async def image_file(image_id: str) -> FileResponse:
+    """取回一张上传过的图片，大图已经缩小。"""
+    if (found := images.default_images().file(image_id)) is None:
+        raise HTTPException(status_code=404, detail="没有这张图片")
+    return FileResponse(found[0], media_type=found[1], headers={"X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/knowledge", dependencies=[Depends(check_api_key)])

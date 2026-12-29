@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from agent import trace
+from agent.harness import images
 from agent.harness.memory import default_memory
 from agent.harness.sessions import default_sessions
 from agent.harness.store import default_store
@@ -18,8 +19,13 @@ KEEP_DAYS = 30
 
 
 def purge_session(session_id: str) -> None:
-    """彻底删除一个会话：问答原文、搜索索引、归档的工具结果和 Phoenix 里的记录。从中提炼出的长期记忆不受影响。"""
-    default_sessions().purge(session_id)  # 没有先删除的会话，在这里就会报错
+    """彻底删除一个会话：问答原文、图片、搜索索引、归档的工具结果和 Phoenix 里的记录。从中提炼出的长期记忆不受影响。"""
+    sessions, stored = default_sessions(), images.default_images()
+    used = [id for id in stored.ids() if sessions.mentions(id)]
+    sessions.purge(session_id)  # 没有先删除的会话，在这里就会报错
+    for id in used:
+        if not sessions.mentions(id):  # 别的会话还在用的留着
+            stored.remove(id)
     default_store().forget(session_id)
     _forget_traces()
 
@@ -51,6 +57,7 @@ def clean() -> None:
         for file, _, deleted_at in default_memory().deleted():
             if deleted_at < limit:
                 default_memory().purge(file)
+        images.default_images().clean(default_sessions().mentions)
         _forget_traces()
     except Exception as exc:
         logger.warning("回收站没有清理完：%s: %s", type(exc).__name__, exc)

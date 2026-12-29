@@ -34,6 +34,7 @@ class Model:
     model: str  # 发给接口的模型名
     window: int  # 上下文窗口，单位 token，压缩的阈值按它计算
     default_thinking: str = DEFAULT
+    vision: bool = False  # 能不能看图
     # 每个思考等级要加进请求的参数，没写的等级就是不支持
     thinking: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # 以下只用于 openai 接口
@@ -81,7 +82,7 @@ def _model(name: str, values: dict[str, Any], where: str) -> Model:
     required = [key for key, one in known.items() if one.default is MISSING and one.default_factory is MISSING]
     if missing := [key for key in required if key not in values]:
         raise ConfigError(f"{where} 缺少：{'、'.join(missing)}")
-    kinds = {"window": int, "replay_reasoning": bool, "thinking": dict}
+    kinds = {"window": int, "replay_reasoning": bool, "vision": bool, "thinking": dict}
     for key, value in values.items():
         if type(value) is not kinds.get(key, str):
             raise ConfigError(f"{where} 的 {key} 类型不对：{value!r}")

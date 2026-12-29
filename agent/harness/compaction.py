@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agent import settings
+from agent.harness import images
 from agent.harness.prompts import STEER_HEAD
 from agent.harness.store import Store
 from agent.harness.tools.page import read_part
@@ -81,6 +82,7 @@ SUMMARY_SHARE = 0.1
 
 # 每条消息除正文外的固定开销，包括格式和工具调用的 id，按真实用量估出来的。
 MESSAGE_TOKENS = 50
+IMAGE_TOKENS = 1_024  # 一张图片，按 DeepSeek 的上限算
 # 真实长度和估算长度之比的合理范围，正常在 0.7 到 1.1 之间。
 SCALE_RANGE = (0.3, 3.0)
 
@@ -152,8 +154,9 @@ class Compactor:
         return self.tokens > self._policy.window
 
     def add(self, *messages: Message) -> None:
-        self._messages += messages
-        self._estimated += sum(map(_message_tokens, messages))
+        for message in messages:
+            self._messages.append(self._with_images(message))
+            self._estimated += _message_tokens(self._messages[-1])
 
     def add_reply(self, reply: Message, usage: dict[str, int]) -> None:
         self.add(reply)
@@ -272,10 +275,23 @@ class Compactor:
 
     def read(self, id: str, start: int = 0) -> str:
         """history_read 工具。只能读取当前对话里归档过的内容。"""
-        content = self._store.load(id) if id in self._archived_ids() else None
+        known = id in self._archived_ids()
+        if known and (mark := images.mark(id)):
+            return mark  # 放进上下文时会带上图片，见 _with_images
+        content = self._store.load(id) if known else None
         if content is None:
             raise ValueError(f"当前对话里没有这个归档：{id}")
         return read_part(content, start, "原文")
+
+    def _with_images(self, message: Message) -> Message:
+        """用 history_read 取回的对话里有图片时一起带上，已经在上下文里的不重复带。其他工具的结果不看，网页里写了标记也没有用。"""
+        if message["role"] != "tool" or not (found := images.marked(message["content"])):
+            return message
+        calls = next((one["tool_calls"] for one in reversed(self._messages) if one.get("tool_calls")), [])
+        if not any(call["id"] == message["tool_call_id"] and call["function"]["name"] == HISTORY_READ for call in calls):
+            return message
+        shown = {id for one in self._messages for id in one.get("images") or []}
+        return images.attached(message, [id for id in found if id not in shown])
 
     def _archived_ids(self) -> set[str]:
         # 读回的对话原文里，也有当时各个工具结果的 id。
@@ -293,7 +309,7 @@ class Compactor:
             note = self._archive(calls[message["tool_call_id"]], message["content"])
             if note is None:
                 continue
-            self._replace(index, {**message, "content": note})
+            self._replace(index, {**{key: value for key, value in message.items() if key != "images"}, "content": note})
             folded += 1
         return folded
 
@@ -349,7 +365,7 @@ def _message_tokens(message: Message) -> int:
     parts = [message.get("content") or "", message.get("reasoning_content") or ""]
     parts += [block.get("thinking") or "" for block in (message.get("thinking_blocks") or {}).get("blocks", [])]
     parts += [call["function"]["name"] + call["function"]["arguments"] for call in message.get("tool_calls") or []]
-    return MESSAGE_TOKENS + sum(map(estimate_tokens, parts))
+    return MESSAGE_TOKENS + IMAGE_TOKENS * len(message.get("images") or []) + sum(map(estimate_tokens, parts))
 
 
 def _is_note(content: str) -> bool:

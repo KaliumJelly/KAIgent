@@ -18,6 +18,7 @@ BUILTIN = {
     "model": "看有哪些模型，或者换一个：/model 名称",
     "think": "看或者换思考等级：/think high",
     "kb": "管理知识库：/kb 列出，/kb add 文件路径，/kb remove 名称",
+    "image": "带图片提问：/image 图片路径 问题",
     "new": "开始新会话",
     "resume": "继续没有答完的问题",
     "help": "列出全部命令，只输入 / 也可以",
@@ -34,7 +35,7 @@ class Ask:
 @dataclass(frozen=True)
 class Notice:
     """不用问模型，直接告诉用户。action 是还要由入口做的事：new、resume、think（value 是等级），
-    或者 kb（value 是后面的内容，交给 knowledge.command）。"""
+    或者 kb、image（value 是后面的内容，交给 knowledge.command 和 images.parse）。"""
 
     text: str
     action: str | None = None
@@ -57,6 +58,8 @@ async def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) ->
         return Notice("继续没有答完的问题。", "resume")
     if name == "kb":
         return Notice("", "kb", rest)
+    if name == "image":
+        return Notice("这里不能用 /image，图片要在命令行里或者通过 API 上传。", "image", rest)
     if name == "model":
         return _model(rest)
     if name == "think":

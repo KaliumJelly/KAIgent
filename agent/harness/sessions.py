@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent import settings
+from agent.harness import images
 from agent.runtime.loop import Progress, Run
 
 TITLE_CHARS = 30
@@ -182,7 +183,7 @@ class Sessions:
     def start(self, session_id: str, question: str, parent: Turn | None, at: datetime | None = None) -> int:
         """开始答题前先存下问题，中途退出也不会丢。返回这个问题的编号。at 是提问的时间，导入以前的对话时用，不填就是现在。"""
         now = (at or datetime.now()).astimezone(timezone.utc).isoformat(timespec="seconds")
-        title = " ".join(question.split())
+        title = " ".join((images.unmarked(question) or question).split())
         title = title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS] + "…"
         with self._lock, self._db:
             self._db.execute("INSERT OR IGNORE INTO sessions (id, title, created_at) VALUES (?, ?, ?)", (session_id, title, now))
@@ -190,6 +191,12 @@ class Sessions:
                 "INSERT INTO turns (session_id, parent_id, created_at, question) VALUES (?, ?, ?, ?)",
                 (session_id, parent and parent.id, now, question),
             ).lastrowid
+
+    def mentions(self, image: str) -> bool:
+        """还有没有会话用到这张图片，包括回收站里的。"""
+        wanted = f"%{image}%"
+        sql = "SELECT 1 FROM turns WHERE question LIKE ? OR context LIKE ? UNION ALL SELECT 1 FROM progress WHERE context LIKE ? LIMIT 1"
+        return bool(self._query(sql, wanted, wanted, wanted))
 
     def memory(self, session_id: str) -> dict[str, Any] | None:
         """这个会话正在用的长期记忆，新会话还没有。"""
