@@ -10,7 +10,7 @@ from mcp.server import MCPServer
 
 from agent.harness import prompts, runner
 from agent.harness.compaction import NOTE_HEAD
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection
 from agent.harness.store import Store
 from agent.harness.tools.page import PAGE_CHARS, read_part
 from agent.llm import client as llm
@@ -123,7 +123,7 @@ def test_documents_over_one_megabyte_can_be_opened_over_http():
         running_server = asyncio.create_task(web.serve())
         while not web.started:
             await asyncio.sleep(0.02)
-        base = KnowledgeBase(LargeMessages(f"http://127.0.0.1:{port}/mcp"))
+        base = Connection(LargeMessages(f"http://127.0.0.1:{port}/mcp"))
         try:
             box = SearchToolbox(base)
             return [await box.call("get_document", {"docid": id, "start": start}) for id, start in [("big", 0), ("big", PAGE_CHARS), ("small", 0)]]

@@ -23,6 +23,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./models.toml:/app/models.toml:ro
+      - ./mcp.json:/app/mcp.json:ro
+      - ./skills:/app/skills:ro
       - ${KAIGENT_FILES_DIR:-./data/files}:/app/files
     # 知识库没启动好也能提问，好了以后自动接上
     depends_on:

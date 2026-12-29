@@ -1,9 +1,15 @@
-"""命令行试用：uv run python -m agent "你的问题" """
+"""命令行入口。
+
+uv run python -m agent               连续对话
+uv run python -m agent "你的问题"    只问一次，不保存，也不带记忆
+"""
 from __future__ import annotations
 
 import asyncio
 import sys
 
+from agent import cli
+from agent.harness.commands import Notice, expand, interpret
 from agent.harness.runner import run_agent
 from agent.harness.toolbox import open_toolbox
 from agent.runtime.control import Control, Event
@@ -18,9 +24,16 @@ def show(event: Event) -> None:
         print(event["text"], end="", flush=True)
 
 
-async def main(question: str) -> None:
+async def once(question: str) -> None:
     toolbox = open_toolbox()
     try:
+        if question.startswith("/"):
+            await toolbox.schemas()
+            said = interpret(question, toolbox)
+            if isinstance(said, Notice):
+                print(said.text)
+                return
+            question = expand(question, toolbox)
         run = await run_agent(question, toolbox, control=Control(show))
     finally:
         await toolbox.close()
@@ -29,6 +42,11 @@ async def main(question: str) -> None:
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    asyncio.run(main(" ".join(sys.argv[1:]) or "解释一下 Transformer 的注意力机制"))
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    question = " ".join(sys.argv[1:]).strip()
+    try:
+        asyncio.run(once(question) if question else cli.main())
+    except KeyboardInterrupt:
+        pass

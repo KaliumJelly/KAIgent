@@ -32,8 +32,12 @@ class Rule:
     retry_delays_s: tuple[float, ...] = ()
     # 执行前要用户同意的工具填这个：参数正确、而且真的会改动时返回 True，参数不对时抛出原因。
     asks: Callable[[dict[str, Any]], bool] | None = None
+    # 重复执行会不会有问题。不能重复的，中断后不重跑，结果记成不知道。
+    repeatable: bool = True
+    timeout_s: float | None = None  # 不填就是 TOOL_TIMEOUT_S
 
 
+UNKNOWN = "没有等到结果，不知道有没有执行成功。不要自动再试一次；告诉用户这个情况，由用户决定。"
 REFUSED = {
     "deny": "用户拒绝了，没有执行。不要再试同样的操作。可以问用户想怎么改，或者把内容直接写在回答里。",
     "unattended": "这个操作要用户在网页上确认，现在的入口确认不了，没有执行。把内容直接写在回答里。",
@@ -89,15 +93,21 @@ def review(
     return permission, _record(function, refused, False) if refused else None
 
 
+def unknown(function: Function) -> dict[str, Any]:
+    """不能重复的工具，执行前先记下这个，执行完再换成真正的结果。中途断了，留下的就是它。"""
+    return {**_record(function, UNKNOWN, False), "unknown": True}
+
+
 async def execute(function: Function, call: Callable[[str, dict[str, Any]], Any], rules: Rules) -> dict[str, Any]:
     """执行一次工具调用，返回要存下的记录。出错时把原因交给模型，由它决定换个参数、换工具还是放弃。"""
     name, arguments = function["name"], function["arguments"]
-    delays = [*rules.get(name, Rule()).retry_delays_s]
+    rule = rules.get(name, Rule())
+    delays, timeout = [*rule.retry_delays_s], rule.timeout_s or settings.TOOL_TIMEOUT_S
     retries, started = 0, time.perf_counter()
     with span(name, "TOOL", arguments) as current:
         try:
             values = json.loads(arguments or "{}")
-            async with asyncio.timeout(settings.TOOL_TIMEOUT_S) as limit:
+            async with asyncio.timeout(timeout) as limit:
                 while True:
                     try:
                         result = call(name, values)
@@ -110,7 +120,8 @@ async def execute(function: Function, call: Callable[[str, dict[str, Any]], Any]
                     await asyncio.sleep(delays[retries])
                     retries += 1
         except TimeoutError as exc:
-            reason = f"超过 {settings.TOOL_TIMEOUT_S} 秒没有完成" if limit.expired() else str(exc)
+            reason = f"超过 {timeout} 秒没有完成" if limit.expired() else str(exc)
+            reason += "" if rule.repeatable else f"。{UNKNOWN}"
             result, ok = f"工具调用失败：TimeoutError: {reason}", False
         except Exception as exc:
             result, ok = _failed(exc), False

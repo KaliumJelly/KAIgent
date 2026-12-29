@@ -8,9 +8,11 @@ from typing import Any, Protocol
 
 from agent.harness import prompts
 from agent.harness.compaction import HISTORY_READ, Compaction, Compactor
+from agent.harness.mcp import MCP_PREFIX
 from agent.harness.rules import RULES
 from agent.harness.store import Store, default_store
 from agent.harness.toolbox import Toolbox
+from agent.harness.tools.page import PAGE_CHARS
 from agent.llm import models
 from agent.llm.client import ask
 from agent.llm.types import Message
@@ -93,7 +95,7 @@ class PromptedContext:
         return done
 
     def _prompt(self) -> str:
-        return prompts.system_prompt(self._toolbox.instructions, [extra.prompt for extra in self._extras])
+        return prompts.system_prompt(self._toolbox.instructions, [self._toolbox.prompt, *(extra.prompt for extra in self._extras)])
 
     async def _summarize(self, covered: list[Message]) -> tuple[str, dict[str, int]]:
         return await _summarize([{"role": "system", "content": self._system}, *covered], self.schemas)
@@ -120,7 +122,7 @@ async def run_agent(
     thinking 是思考等级，不填就用 models.toml 里的；写摘要时总是用 default。
     control 用来接收事件和插话，见 runtime/control.py。"""
     control = control or Control()
-    with control.running(question):
+    with models.pinned(models.current()), control.running(question):  # 中途换模型，不影响正在跑的
         run = await _run_agent(
             question, toolbox, history, control, compaction, store, token_scale, extras, saver, resume, open_from, permit, thinking
         )
@@ -156,8 +158,9 @@ async def _run_agent(
         messages, position = [*(history or [])], len(history or [])
         if not manual:
             messages.append({"role": "user", "content": question})
+    store = store or default_store()
     context = PromptedContext(
-        compaction or Compaction(), store or default_store(), messages, position, toolbox, extras, schemas, token_scale, open_from
+        compaction or Compaction(), store, messages, position, toolbox, extras, schemas, token_scale, open_from
     )
     if manual:
         return await _compact_now(context, started)
@@ -167,7 +170,18 @@ async def _run_agent(
             return extra.call(name, arguments)
         if name == HISTORY_READ:
             return context.read(**arguments)
+        if name.startswith(MCP_PREFIX):
+            return call_external(name, arguments)
         return toolbox.call(name, arguments)
+
+    async def call_external(name: str, arguments: dict[str, Any]) -> str:
+        """其他 MCP 服务器的结果可能很长，先存下全文，只给开头，其余用 history_read 读。"""
+        text = await toolbox.call(name, arguments, RULES.get(name).repeatable)
+        if len(text) <= PAGE_CHARS:
+            return text
+        id = store.save(name, json.dumps(arguments, ensure_ascii=False), text)
+        note = f"[结果共 {len(text)} 字符，这里是前 {PAGE_CHARS} 字符。往后读用 history_read，id：{id}，start={PAGE_CHARS}]"
+        return f"{text[:PAGE_CHARS]}\n\n{note}"
 
     notices = {**prompts.LIMIT_NOTICES, "steer": prompts.STEER_HEAD}
     return await run_loop(

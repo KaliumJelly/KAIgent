@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from mcp import StdioServerParameters
 
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection, Server
 from agent.harness.toolbox import BUILTIN_SCHEMAS, Toolbox
 from tests.fake_kaistudy import server
 
@@ -21,7 +21,7 @@ def names(schemas):
 
 def test_knowledge_tools_are_offered_with_a_prefix():
     async def go():
-        toolbox = Toolbox(KnowledgeBase(server))
+        toolbox = Toolbox([Server("kaistudy", Connection(server))])
         try:
             schemas = await toolbox.schemas()
             found = await toolbox.call("kaistudy_search", {"query": "注意力"})
@@ -39,7 +39,7 @@ def test_knowledge_tools_are_offered_with_a_prefix():
 
 def test_reconnects_after_the_server_process_dies():
     async def go():
-        toolbox = Toolbox(KnowledgeBase(FAKE_SERVER))
+        toolbox = Toolbox([Server("kaistudy", Connection(FAKE_SERVER))])
         try:
             first = json.loads(await toolbox.call("kaistudy_search", {"query": "a"}))["pid"]
             os.kill(first, signal.SIGTERM)
@@ -55,7 +55,7 @@ def test_reconnects_after_the_server_process_dies():
 
 def test_works_without_the_knowledge_base(caplog):
     async def go():
-        toolbox = Toolbox(KnowledgeBase(StdioServerParameters(command="不存在的命令")))
+        toolbox = Toolbox([Server("kaistudy", Connection(StdioServerParameters(command="不存在的命令")))])
         return await toolbox.schemas()
 
     assert asyncio.run(go()) == BUILTIN_SCHEMAS

@@ -11,7 +11,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from agent import settings, trace
 from agent.harness import chat, trash
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection
 from agent.harness.toolbox import Toolbox, open_toolbox
 from tests.fake_kaistudy import server
 from tests.test_loop import model, says  # noqa: F401  model 是 fixture

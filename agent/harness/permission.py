@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from agent.harness.mcp import MCP_PREFIX
 from agent.harness.rules import RULES
 from agent.harness.sessions import Sessions
 from agent.runtime.executor import waiting
@@ -38,7 +39,7 @@ class Permission:
         if choice := self._sessions.choice(self._turn_id, step, number):
             return choice
         mode, always = self._sessions.permission(self._session_id)
-        if mode == AUTO:
+        if mode == AUTO and not name.startswith(MCP_PREFIX):  # Auto 只管写文件，外部工具仍然要问
             return AUTO
         if name in always:
             return ALWAYS

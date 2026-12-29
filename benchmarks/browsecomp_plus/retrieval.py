@@ -14,7 +14,7 @@ from typing import Any
 
 from mcp.client.streamable_http import streamable_http_client
 
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection
 from agent.harness.tools.page import PAGE_CHARS, read_part
 
 HERE = Path(__file__).resolve().parent
@@ -90,9 +90,9 @@ class LargeMessages:
 class SearchToolbox:
     """只有官方的 search 和 get_document。唯一的改动是 get_document 分页。每道题用一个，记下搜到和打开过的文档。"""
 
-    instructions = ""
+    instructions = prompt = ""
 
-    def __init__(self, server: KnowledgeBase):
+    def __init__(self, server: Connection):
         self._server = server
         self.found: list[str] = []
         self.opened: list[str] = []

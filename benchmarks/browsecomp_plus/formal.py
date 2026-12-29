@@ -39,7 +39,7 @@ from typing import Any
 from openai import APIError, RateLimitError
 
 from agent.harness import prompts
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection
 from agent.harness.store import Store
 from benchmarks.browsecomp_plus import judge as judging
 from benchmarks.browsecomp_plus import run as running
@@ -611,7 +611,7 @@ def main() -> None:
         print("正在启动检索服务……", flush=True)
         with bm25_server(folder / "server.log") as url:
             try:
-                server = KnowledgeBase(LargeMessages(url))
+                server = Connection(LargeMessages(url))
                 reason = asyncio.run(execute(sessions, server, root, name, args.budget, args.concurrency, args.max_requests))
             except KeyboardInterrupt:
                 reason = "连按两次 Ctrl+C，已立即退出"

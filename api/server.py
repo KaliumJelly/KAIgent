@@ -25,6 +25,7 @@ from slowapi.util import get_remote_address
 
 from agent.harness import trash
 from agent.harness.chat import NothingToResume, SessionDeleted
+from agent.harness.commands import Notice, interpret, listed
 from agent.harness.runs import Conflict, Runs
 from agent.harness.sessions import default_sessions
 from agent.harness.tidy import tidy_on_start
@@ -39,6 +40,7 @@ RATE_LIMIT = "10/minute"
 MAX_KEPT = 1000
 
 TASKS: OrderedDict[str, asyncio.Task[dict[str, Any]]] = OrderedDict()
+THINKING: OrderedDict[str, str] = OrderedDict()  # 每个会话用 /think 选的思考等级
 
 
 @asynccontextmanager
@@ -138,12 +140,26 @@ def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
         store.popitem(last=False)
 
 
+def _interpret(text: str, session_id: str) -> Notice | str:
+    """“/”开头的命令，返回要告诉用户的话；其他的返回要问的问题。"""
+    said = interpret(text, app.state.toolbox, THINKING.get(session_id))
+    if isinstance(said, Notice):
+        if said.action == "think":
+            _keep(THINKING, session_id, said.value)
+        return said
+    return said.question
+
+
 async def _answer(
     payload: QueryRequest, on_event: Callable[[Event], None] = lambda event: None
 ) -> dict[str, Any]:
     session_id = payload.session_id or uuid.uuid4().hex
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    run = await app.state.runs.ask(session_id, payload.question, on_event, payload.thinking)
+    question = _interpret(payload.question, session_id)
+    if isinstance(question, Notice):
+        text = "这个接口不能用 /new 和 /resume。" if question.action in ("new", "resume") else question.text
+        return {"answer": text, "session_id": session_id, "stop_reason": "notice", "elapsed_s": 0.0}
+    run = await app.state.runs.ask(session_id, question, on_event, payload.thinking or THINKING.get(session_id))
     return {
         "answer": run.answer,
         "session_id": session_id,
@@ -220,10 +236,26 @@ async def query_result(task_id: str) -> dict[str, Any]:
 
 @app.post("/runs", dependencies=[Depends(check_api_key)])
 @limiter.limit(RATE_LIMIT)
-async def start_run(request: Request, payload: QueryRequest) -> dict[str, str]:
-    """在后台开始回答，马上返回。用 /runs/{session_id}/events 看进展。"""
+async def start_run(request: Request, payload: QueryRequest) -> dict[str, str | None]:
+    """在后台开始回答，马上返回。用 /runs/{session_id}/events 看进展。
+    “/”开头的命令没有问模型时，notice 是要告诉用户的话，run_id 是空的。"""
     session_id = payload.session_id or uuid.uuid4().hex
-    return {"session_id": session_id, "run_id": await app.state.runs.start(session_id, payload.question, payload.thinking)}
+    question = _interpret(payload.question, session_id)
+    if not isinstance(question, Notice):
+        run_id = await app.state.runs.start(session_id, question, payload.thinking or THINKING.get(session_id))
+        return {"session_id": session_id, "run_id": run_id, "notice": None}
+    run_id = None
+    if question.action == "new":
+        session_id = uuid.uuid4().hex
+    elif question.action == "resume":
+        run_id = await app.state.runs.resume(session_id, THINKING.get(session_id))
+    return {"session_id": session_id, "run_id": run_id, "notice": question.text}
+
+
+@app.get("/commands", dependencies=[Depends(check_api_key)])
+async def commands() -> dict[str, str]:
+    """全部“/”命令和说明。"""
+    return listed(app.state.toolbox)
 
 
 @app.get("/runs/{session_id}/events", dependencies=[Depends(check_api_key)])
@@ -252,7 +284,10 @@ async def steer_run(request: Request, session_id: str, payload: SteerRequest) ->
 @limiter.limit(RATE_LIMIT)
 async def queue_question(request: Request, session_id: str, payload: QueueRequest) -> dict[str, Any]:
     """排队：这个问题答完以后作为新问题处理。没有在回答时马上开始。"""
-    return await app.state.runs.queue(session_id, payload.text, payload.thinking)
+    question = _interpret(payload.text, session_id)
+    if isinstance(question, Notice):
+        return {"run_id": None, "queued": 0, "notice": question.text}
+    return await app.state.runs.queue(session_id, question, payload.thinking or THINKING.get(session_id))
 
 
 @app.post("/runs/{session_id}/stop", dependencies=[Depends(check_api_key)])

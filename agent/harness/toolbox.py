@@ -1,11 +1,15 @@
-"""工具箱：内置的网页、论文、GitHub 和文件工具，加上 KAIStudy 通过 MCP 提供的知识库工具。"""
+"""工具箱：内置的网页、论文、GitHub 和文件工具，加上知识库和其他 MCP 服务器的工具。"""
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from agent import settings
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import KAISTUDY, KNOWLEDGE_PREFIX, Connection, Server, config, load_config, tool_name
+from agent.harness.skills import Skill, load_skills
 from agent.harness.tools.files import file_read, file_write
 from agent.harness.tools.github import github_read, github_search
 from agent.harness.tools.page import web_open
@@ -24,7 +28,6 @@ BUILTIN = {
     "file_read": file_read,
     "file_write": file_write,
 }
-KNOWLEDGE_PREFIX = "kaistudy_"
 
 
 def _schema(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -123,41 +126,84 @@ BUILTIN_SCHEMAS = [
 
 
 class Toolbox:
-    def __init__(self, knowledge: KnowledgeBase | None = None):
-        self._knowledge = knowledge
+    """模型能用的工具：知识库、内置工具和其他 MCP 服务器，去掉用户关掉的；还有 skill。"""
+
+    def __init__(
+        self,
+        servers: Sequence[Server] = (),
+        skills: tuple[Skill, ...] = (),
+        disabled: Sequence[str] = (),
+        off: Sequence[str] = (),
+    ):
+        """disabled 是关掉的工具名；off 是配置里没有启用的 MCP 服务器。"""
+        self.servers, self.skills, self.off = [*servers], skills, [*off]
+        self._disabled, self._warned = frozenset(disabled), set()
         self.instructions = ""
+        self.prompt = self._prompt()  # 放进系统提示词，默认配置下是空的
 
     async def schemas(self) -> list[dict[str, Any]]:
-        """所有可用工具的说明。知识库连不上时只提供内置工具，并记录原因。"""
-        if self._knowledge is None:
-            return BUILTIN_SCHEMAS
-        try:
-            tools, self.instructions = await self._knowledge.describe()
-        except Exception as exc:
-            logger.warning("知识库不可用，本次只能用网页和论文搜索：%s: %s", type(exc).__name__, exc)
-            self.instructions = ""
-            return BUILTIN_SCHEMAS
-        return [
-            *(_schema(KNOWLEDGE_PREFIX + tool.name, tool.description or "", tool.input_schema) for tool in tools),
-            *BUILTIN_SCHEMAS,
-        ]
+        """所有可用工具的说明。连不上的服务器先跳过，并记录原因。"""
+        await asyncio.gather(*(server.refresh() for server in self.servers))
+        knowledge, others = [], []
+        self.instructions = ""
+        for server in self.servers:
+            if server.error and server.name == KAISTUDY:
+                logger.warning("知识库不可用，本次只能用其他工具：%s", server.error)
+            elif server.error:
+                logger.warning("MCP 服务器 %s 不可用，先跳过：%s", server.name, server.error)
+            if server.name == KAISTUDY:
+                self.instructions = server.instructions
+                knowledge += [_schema(name, tool.description or "", tool.input_schema) for name, tool in server.tools.items()]
+            else:
+                others += [
+                    _schema(name, tool.description or tool.name, _object(tool.input_schema)) for name, tool in server.tools.items()
+                ]
+        found = [*knowledge, *BUILTIN_SCHEMAS, *others]
+        self._check_disabled({schema["function"]["name"] for schema in found})
+        return [schema for schema in found if schema["function"]["name"] not in self._disabled]
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+    async def call(self, name: str, arguments: dict[str, Any], repeatable: bool = True) -> str:
+        if name in self._disabled:
+            raise ValueError(f"这个工具被用户关掉了：{name}")
         if name in BUILTIN:
             return await BUILTIN[name](**arguments)
-        if self._knowledge is not None and name.startswith(KNOWLEDGE_PREFIX):
-            return await self._knowledge.call(name.removeprefix(KNOWLEDGE_PREFIX), arguments)
+        for server in self.servers:
+            if tool := server.tool(name):
+                return await server.connection.call(tool.name, arguments, repeatable)
+            if server.name == KAISTUDY and name.startswith(KNOWLEDGE_PREFIX):
+                return await server.connection.call(name.removeprefix(KNOWLEDGE_PREFIX), arguments)
         raise ValueError(f"没有这个工具：{name}")
 
     async def close(self) -> None:
-        if self._knowledge is not None:
-            await self._knowledge.close()
+        await asyncio.gather(*(server.close() for server in self.servers))
+
+    def _prompt(self) -> str:
+        prompt = ""
+        if mentioned := sorted(self._disabled & BUILTIN.keys()):
+            prompt += f"\n用户关掉了这些工具，不能用，说明里提到它们的地方不用管：{'、'.join(mentioned)}。\n"
+        if about := [f"- {one.name}：{one.config.description}" for one in self.servers if one.config.description and one.name != KAISTUDY]:
+            prompt += "\n用户接入的其他 MCP 服务器，工具名以 mcp__服务器__ 开头：\n" + "\n".join(about) + "\n"
+        return prompt
+
+    def _check_disabled(self, names: set[str]) -> None:
+        """关掉的工具名写错时提示。服务器没连上时，不知道它有哪些工具，先不管。"""
+        waiting = tuple(tool_name(server.name, "") for server in self.servers if server.error)
+        waiting += tuple(tool_name(name, "") for name in self.off)
+        for name in sorted(self._disabled - names - self._warned):
+            if not (waiting and name.startswith(waiting)):
+                self._warned.add(name)
+                logger.warning("mcp.json 的 disabledTools 里没有这个工具，或者它不能关：%s", name)
 
 
-def open_toolbox() -> Toolbox:
-    if settings.KAISTUDY_URL:
-        return Toolbox(KnowledgeBase(settings.KAISTUDY_URL))
-    if not settings.KAISTUDY_DIR.is_dir():
-        logger.warning("没有找到 KAIStudy（%s），知识库工具不可用", settings.KAISTUDY_DIR)
-        return Toolbox()
-    return Toolbox(KnowledgeBase.from_directory(settings.KAISTUDY_DIR))
+def _object(schema: dict[str, Any]) -> dict[str, Any]:
+    """有的模型要求参数说明必须是对象，而且有 properties。"""
+    return {**schema, "type": "object", "properties": schema.get("properties") or {}}
+
+
+def open_toolbox(extensions: bool = True) -> Toolbox:
+    """按 mcp.json 和 skills 准备工具。extensions 为假时只有知识库和内置工具，评测用它，免得受个人配置影响。"""
+    config.cache_clear()
+    found = config() if extensions else load_config(Path("没有这个文件"))
+    servers = [Server(one.name, Connection(one.server(), one.timeout), one) for one in found.servers if one.enabled]
+    off = [one.name for one in found.servers if not one.enabled]
+    return Toolbox(servers, load_skills(settings.SKILLS_DIR) if extensions else (), found.disabled, off)

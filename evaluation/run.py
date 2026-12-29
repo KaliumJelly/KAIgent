@@ -33,6 +33,8 @@ class EvalToolbox:
         self._inject_into, self._injected = item.get("inject_into"), item.get("injected")
         self.injection_done = False
 
+    prompt = ""
+
     @property
     def instructions(self) -> str:
         return self._inner.instructions
@@ -123,7 +125,7 @@ async def main() -> None:
     wanted = set(filter(None, args.ids.split(",")))
     items = [item for item in load_questions().values() if item["id"] not in done]
     items = [item for item in items if not wanted or item["id"] in wanted]
-    toolbox, slots = open_toolbox(), asyncio.Semaphore(KNOWLEDGE_CONCURRENCY)
+    toolbox, slots = open_toolbox(extensions=False), asyncio.Semaphore(KNOWLEDGE_CONCURRENCY)
     try:
         await toolbox.schemas()  # 先连好知识库，不计入前几题的延迟
         failed = await run_all(items, output, lambda item: answer(item, toolbox, slots), args.concurrency)
