@@ -1,5 +1,6 @@
 """网页上的“继续”按钮。用 Streamlit 自带的测试工具打开真实的页面，模型和工具是假的。"""
 import functools
+import json
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from agent import loop, memory, sessions, settings, toolbox, trash
-from tests.test_loop import FakeToolbox
+from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import QUOTE, World
 
 APP = str(Path(__file__).parents[1] / "app.py")
@@ -75,3 +76,51 @@ def test_no_button_while_it_is_still_running(world):
     assert not resume_buttons(page) and any("正在回答" in item.value for item in page.caption)
     world.sessions.stopped(turn)
     assert len(resume_buttons(page.run())) == 1
+
+
+def writes(*names):
+    """先要求写这些文件，再回答。"""
+    calls = [call("file_write", json.dumps({"path": name, "content": f"{name} 的内容"}), name) for name in names]
+    return lambda messages: says("写好了") if messages[-1]["role"] == "tool" else says("", *calls)
+
+
+def buttons(page, label):
+    return [button for button in page.button if button.label == label]
+
+
+def test_writes_are_approved_on_the_page(world):
+    world.respond = writes("a.md", "b.md")
+    page = open_page()
+    page.chat_input[0].set_value("存成文件").run()
+    assert not page.exception and not page.error and not settings.FILES_DIR.exists()
+    assert len(buttons(page, "Deny")) == len(buttons(page, "Allow Once")) == len(buttons(page, "Always Allow")) == 2
+    buttons(page, "Deny")[0].click().run()
+    assert len(buttons(page, "Deny")) == 1 and "写好了" not in texts(page)
+    buttons(page, "Allow Once")[0].click().run()
+    assert not page.exception and "写好了" in texts(page) and not buttons(page, "Deny")
+    assert [file.name for file in settings.FILES_DIR.iterdir()] == ["b.md"]
+
+
+def test_switching_to_auto_approves_what_is_waiting(world):
+    world.respond = writes("a.md")
+    page = open_page()
+    page.chat_input[0].set_value("存成文件").run()
+    page.sidebar.radio[0].set_value("auto").run()
+    assert not page.exception and "写好了" in texts(page) and (settings.FILES_DIR / "a.md").exists()
+    assert world.sessions.permission("会话")[0] == "auto"
+
+
+def test_switching_modes_does_not_continue_anything_else(world):
+    world.sessions.start("会话", QUOTE, None)
+    page = open_page()
+    page.sidebar.radio[0].set_value("auto").run()
+    assert len(resume_buttons(page)) == 1 and world.asked == []
+
+
+def test_mode_is_kept_for_a_new_conversation(world):
+    world.respond = writes("a.md")
+    page = AppTest.from_file(APP, default_timeout=20).run()
+    page.sidebar.radio[0].set_value("auto").run()
+    page.chat_input[0].set_value("存成文件").run()
+    assert not page.exception and "写好了" in texts(page)
+    assert page.sidebar.radio[0].value == "auto"

@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, partial
 from typing import Any, Protocol
 
 import httpx
@@ -16,7 +16,7 @@ from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 
 from agent import settings
 from agent.compaction import HISTORY_READ, Compaction, Compactor
-from agent.executor import execute, run_in_order
+from agent.executor import execute, review, run_in_order
 from agent.store import Store, default_store
 from agent.toolbox import Toolbox
 from agent.trace import span
@@ -97,6 +97,10 @@ class Progress:
     finished: dict[int, dict[str, Any]] = field(default_factory=dict)  # 最后一步里已经有结果的工具调用：第几个和结果
 
 
+class NeedsApproval(Exception):
+    """有写入要等用户同意，先停在这里。用户决定后用 resume 接着跑。"""
+
+
 class Saver(Protocol):
     """边跑边存。每次请求模型之前、每次模型回复之后调用 save，每个工具返回后马上调用 save_tool。"""
 
@@ -117,9 +121,11 @@ async def run_agent(
     saver: Saver | None = None,
     resume: Progress | None = None,
     open_from: int | None = None,
+    permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
 ) -> Run:
     """回答一个问题。填了 resume 就从停下的地方接着跑，不再看 history 和 token_scale。
-    history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。"""
+    history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。
+    permit 说明第几步的第几个工具能不能执行，见 permission.py；要等用户决定时抛出 NeedsApproval。"""
     started = time.perf_counter() - (resume.run.elapsed_s if resume else 0)
     schemas = await toolbox.schemas()
     for extra in extras:
@@ -192,16 +198,24 @@ async def run_agent(
     async def run_tools(calls: list[dict[str, Any]], finished: dict[int, dict[str, Any]]) -> None:
         step = len(run.steps) - 1
 
-        async def one(index: int, function: dict[str, str]) -> dict[str, Any]:
+        async def one(index: int, function: dict[str, str]) -> dict[str, Any] | None:
             if index in finished:
                 return finished[index]
-            on_event({"type": "tool", **function})
-            done = await execute(function, call_tool)
+            permission, done = review(function, partial(permit, step, index))
+            if permission == "ask":
+                return None
+            if done is None:
+                on_event({"type": "tool", **function})
+                done = await execute(function, call_tool)
+            if permission:
+                done["permission"] = permission
             if saver:
                 saver.save_tool(step, index, done)
             return done
 
         results = await run_in_order([call["function"] for call in calls], one)
+        if None in results:
+            raise NeedsApproval("有写入要等用户同意")
         run.steps[step]["tool_calls"] = results
         context.add(
             *({"role": "tool", "tool_call_id": call["id"], "content": done["result"]} for call, done in zip(calls, results))

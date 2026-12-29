@@ -37,6 +37,9 @@ MEMORY_TIDY = True  # 每次回答后，在后台把漏记的内容补进长期�
 # 本地数据：归档的工具结果原文。
 DATA_DIR = PROJECT_ROOT / "data"
 
+# file_read 和 file_write 只能用这个文件夹。
+FILES_DIR = Path(os.getenv("KAIGENT_FILES_DIR") or DATA_DIR / "files")
+
 # KAIStudy 项目的位置，默认和 KAIgent 放在同一个目录下。
 KAISTUDY_DIR = Path(os.getenv("KAISTUDY_DIR") or PROJECT_ROOT.parent / "KAIStudy")
 

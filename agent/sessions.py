@@ -60,10 +60,18 @@ CREATE TABLE IF NOT EXISTS progress_tools (
     turn_id INTEGER NOT NULL REFERENCES turns(id), step INTEGER NOT NULL, number INTEGER NOT NULL, content TEXT NOT NULL,
     PRIMARY KEY (turn_id, step, number)
 );
+-- 用户对每个写入的决定，以及每个会话的授权模式；always 是选过 Always Allow 的工具。
+CREATE TABLE IF NOT EXISTS progress_choices (
+    turn_id INTEGER NOT NULL REFERENCES turns(id), step INTEGER NOT NULL, number INTEGER NOT NULL, choice TEXT NOT NULL,
+    PRIMARY KEY (turn_id, step, number)
+);
+CREATE TABLE IF NOT EXISTS permissions (
+    session_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', always TEXT NOT NULL DEFAULT '[]'
+);
 -- 搜索用的索引，rowid 就是 turns.id，内容先经过 _spaced 处理。
 CREATE VIRTUAL TABLE IF NOT EXISTS turn_words USING fts5(question, answer, tokenize = 'porter unicode61');
 """
-PROGRESS_TABLES = ("progress", "progress_steps", "progress_tools")
+PROGRESS_TABLES = ("progress", "progress_steps", "progress_tools", "progress_choices")
 PATH = """
 WITH RECURSIVE path AS (
     SELECT * FROM turns WHERE id = ?
@@ -150,6 +158,7 @@ class Sessions:
             for table in PROGRESS_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE turn_id IN {turns}", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
+            self._db.execute("DELETE FROM permissions WHERE session_id = ?", (session_id,))
             self._db.execute("INSERT INTO turn_words (turn_words) VALUES ('optimize')")  # 索引里删掉的词要合并后才真正消失
 
     def load(self, session_id: str) -> list[Turn]:
@@ -214,6 +223,28 @@ class Sessions:
 
     def save_tool(self, turn_id: int, step: int, number: int, done: dict[str, Any]) -> None:
         self._change("INSERT OR REPLACE INTO progress_tools VALUES (?, ?, ?, ?)", turn_id, step, number, _dump(done))
+
+    def permission(self, session_id: str) -> tuple[str, list[str]]:
+        """这个会话的授权模式，以及以后都允许的工具。"""
+        for row in self._query("SELECT * FROM permissions WHERE session_id = ?", session_id):
+            return row["mode"], json.loads(row["always"])
+        return "manual", []
+
+    def set_mode(self, session_id: str, mode: str) -> None:
+        """换模式时，以前选过的 Always Allow 一起作废，换回 Manual 后重新问。"""
+        self._change("INSERT OR REPLACE INTO permissions (session_id, mode) VALUES (?, ?)", session_id, mode)
+
+    def allow_always(self, session_id: str, tool: str) -> None:
+        mode, always = self.permission(session_id)
+        always = _dump(sorted({*always, tool}))
+        self._change("INSERT OR REPLACE INTO permissions (session_id, mode, always) VALUES (?, ?, ?)", session_id, mode, always)
+
+    def choice(self, turn_id: int, step: int, number: int) -> str | None:
+        rows = self._query("SELECT choice FROM progress_choices WHERE turn_id = ? AND step = ? AND number = ?", turn_id, step, number)
+        return rows[0]["choice"] if rows else None
+
+    def choose(self, turn_id: int, step: int, number: int, choice: str) -> None:
+        self._change("INSERT OR REPLACE INTO progress_choices VALUES (?, ?, ?, ?)", turn_id, step, number, choice)
 
     def progress(self, turn_id: int) -> Progress | None:
         """没答完的问题跑到哪里；已经答完，或者还没存过进度的，返回 None。"""

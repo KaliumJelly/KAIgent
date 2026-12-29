@@ -1,17 +1,24 @@
-"""工具箱：内置的网页搜索、打开网页和论文搜索，加上 KAIStudy 通过 MCP 提供的知识库工具。"""
+"""工具箱：内置的网页、论文和文件工具，加上 KAIStudy 通过 MCP 提供的知识库工具。"""
 from __future__ import annotations
 
 import logging
 from typing import Any
 
 from agent import settings
+from agent.files import file_read, file_write
 from agent.knowledge import KnowledgeBase
 from agent.page import web_open
 from agent.search import paper_search, web_search
 
 logger = logging.getLogger(__name__)
 
-BUILTIN = {"web_search": web_search, "web_open": web_open, "paper_search": paper_search}
+BUILTIN = {
+    "web_search": web_search,
+    "web_open": web_open,
+    "paper_search": paper_search,
+    "file_read": file_read,
+    "file_write": file_write,
+}
 KNOWLEDGE_PREFIX = "kaistudy_"
 
 
@@ -49,6 +56,32 @@ BUILTIN_SCHEMAS = [
         "paper_search",
         "在 Semantic Scholar 上找论文，返回标题、作者、年份、引用数和摘要，不含全文。",
         _query("英文关键词，用具体的术语、算法名或论文标题"),
+    ),
+    _schema(
+        "file_read",
+        "读用户文件夹里的文本文件。不填 path 就列出有哪些文件。长文件会分段返回。",
+        {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "文件或子文件夹，用相对路径，例如 笔记/注意力.md"},
+                "start": {"type": "integer", "description": "从第几个字符开始读，默认 0"},
+            },
+        },
+    ),
+    _schema(
+        "file_write",
+        "把文字写进用户文件夹里的文件，没有就新建。只在用户要求保存、写成文件或修改文件时用。可以同时写几个不同的文件。"
+        "长文档分几次写，每次几千字：第一次不填 start，后面每次用上次返回的 start 接着写。"
+        "修改已有的文件前，先用 file_read 读完整份。用户可能会拒绝写入，被拒绝后不要换个写法再试。",
+        {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "相对路径，例如 笔记/注意力.md"},
+                "content": {"type": "string", "description": "要写的内容"},
+                "start": {"type": "integer", "description": "接在文件末尾写时，填文件现在的字符数；不填就是整份换成 content"},
+            },
+            "required": ["path", "content"],
+        },
     ),
 ]
 

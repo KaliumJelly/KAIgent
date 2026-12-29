@@ -32,7 +32,7 @@ def test_knowledge_tools_are_offered_with_a_prefix():
         return schemas, toolbox.instructions, found
 
     schemas, instructions, found = asyncio.run(go())
-    assert names(schemas) == ["kaistudy_search", "kaistudy_read", "web_search", "web_open", "paper_search"]
+    assert names(schemas) == ["kaistudy_search", "kaistudy_read", "web_search", "web_open", "paper_search", "file_read", "file_write"]
     assert instructions == "资料是机器学习书籍"
     assert "关于注意力的原文" in found
 

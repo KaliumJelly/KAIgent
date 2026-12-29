@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
+import json
 import queue
 import threading
 import uuid
@@ -9,11 +11,11 @@ import uuid
 import streamlit as st
 
 import manage
-from agent import settings, trash
+from agent import files, permission, settings, trash
 from agent.chat import chat, resume
-from agent.loop import Event, Run
+from agent.loop import Event, NeedsApproval, Run
 from agent.memory import default_memory
-from agent.sessions import default_sessions
+from agent.sessions import Turn, default_sessions
 from agent.tidy import tidy_later, tidy_on_start
 from agent.toolbox import Toolbox, open_toolbox
 
@@ -37,6 +39,8 @@ def answer(session_id: str, question: str | None = None) -> None:
     st.session_state.pop("error", None)
     try:
         ask(session_id, question)
+    except NeedsApproval:
+        pass  # 不是出错，刷新后显示要确认的写入
     except Exception as exc:
         st.session_state["error"] = (session_id, f"运行失败：{type(exc).__name__}: {exc}")
     st.rerun()
@@ -46,7 +50,10 @@ def ask(session_id: str, question: str | None) -> None:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
-    running = chat(session_id, question, toolbox, events.put) if question else resume(session_id, toolbox, events.put)
+    if question:
+        running = chat(session_id, question, toolbox, events.put, attended=True)
+    else:
+        running = resume(session_id, toolbox, events.put, attended=True)
     future = asyncio.run_coroutine_threadsafe(running, loop)
     future.add_done_callback(lambda _: events.put(None))
 
@@ -91,6 +98,10 @@ def refresh_after_stop(shown: list[bool]) -> None:
     shown.append(True)
 
 
+PERMISSIONS = {"auto": "Auto", "always": "Always Allow", "once": "Allow Once", "deny": "Deny", "unattended": "没有确认，未执行"}
+MODES = {permission.MANUAL: "Manual", permission.AUTO: "Auto"}
+
+
 def show(turn_id: int, run: Run) -> None:
     st.markdown(run.answer)
     calls = [(number, call) for number, step in enumerate(run.steps, 1) for call in step["tool_calls"]]
@@ -99,7 +110,8 @@ def show(turn_id: int, run: Run) -> None:
             st.markdown(
                 f"**第 {number} 轮 · {call['name']}** · {call['elapsed_s']}s"
                 + (f" · 重试 {call['retries']} 次" if call.get("retries") else "")
-                + ("" if call["ok"] else " · 失败")
+                + (f" · {PERMISSIONS[call['permission']]}" if call.get("permission") else "")
+                + ("" if call["ok"] or call.get("permission") == permission.DENY else " · 失败")
             )
             st.code(call["arguments"], language="json")
             st.text_area("结果", call["result"], height=160, key=f"{turn_id}-{index}")
@@ -140,9 +152,71 @@ def wait_for_stop(turn_id: int) -> None:
     st.caption("正在回答；如果刚刚中断，稍等一会儿就可以继续")
 
 
+def choose_mode(session_id: str | None, turns: list[Turn]) -> str:
+    """写文件的授权模式，每个会话各记各的。还没提问的新对话，提问时再存。"""
+    key = f"mode-{session_id}"
+
+    def changed() -> None:
+        if session_id:
+            waiting = bool(turns) and not turns[-1].run and permission.requests(sessions, session_id, turns[-1].id)
+            sessions.set_mode(session_id, st.session_state[key])
+            # 正在等确认时换成 Auto，就等于同意，直接接着跑
+            st.session_state["go_on"] = bool(waiting) and st.session_state[key] == permission.AUTO
+
+    current = sessions.permission(session_id)[0] if session_id else permission.MANUAL
+    return st.sidebar.radio(
+        "写文件",
+        list(MODES),
+        index=list(MODES).index(current),
+        format_func=MODES.get,
+        key=key,
+        on_change=changed,
+        horizontal=True,
+        help=f"Manual：每次写之前问你。Auto：不问，直接写。两种模式都只能写在 {settings.FILES_DIR} 里。",
+    )
+
+
+def show_change(request: permission.Request) -> None:
+    """要写哪个文件，改了什么。"""
+    name, before, after = files.preview(json.loads(request.arguments))
+    if before is None:
+        st.markdown(f"新建 **{name}**，{len(after)} 字符")
+        st.code(after, language=None, height=240)
+        return
+    st.markdown(f"修改 **{name}**，{len(before)} → {len(after)} 字符")
+    lines = difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=2)
+    st.code("\n".join(list(lines)[2:]), language="diff", height=240)
+
+
+def ask_permission(session_id: str, turn_id: int, requests: list[permission.Request]) -> None:
+    """每个要写的文件各选各的，都选完就接着跑。"""
+    place = st.empty()
+    choice = None
+    with place.container():
+        st.caption("要写文件，等你确认。也可以不管它，直接问新的问题。")
+        for request in requests:
+            with st.container(border=True):
+                show_change(request)
+                key = f"{turn_id}-{request.step}-{request.number}"
+                for column, picked in zip(st.columns(3), (permission.DENY, permission.ONCE, permission.ALWAYS)):
+                    if column.button(PERMISSIONS[picked], key=f"{picked}-{key}", width="stretch"):
+                        choice = (request, picked)
+    if choice:
+        permission.choose(sessions, session_id, turn_id, *choice)
+        if permission.requests(sessions, session_id, turn_id):
+            st.rerun()
+        place.empty()
+        answer(session_id)
+
+
 def offer_resume(session_id: str, turn_id: int) -> None:
     if sessions.is_running(turn_id):
         wait_for_stop(turn_id)
+        return
+    if st.session_state.pop("go_on", False):
+        answer(session_id)
+    if requests := permission.requests(sessions, session_id, turn_id):
+        ask_permission(session_id, turn_id, requests)
         return
     place = st.empty()
     with place.container():
@@ -188,6 +262,7 @@ if session_id and sessions.is_deleted(session_id):
     st.info("这个会话在回收站里，恢复后才能接着聊。")
     st.stop()
 turns = sessions.load(session_id) if session_id else []
+mode = choose_mode(session_id, turns)
 
 for turn in turns:
     st.chat_message("user").markdown(turn.question)
@@ -209,5 +284,7 @@ if failed_session == session_id and error:
 if question := st.chat_input("输入学习或研究问题，例如：解释一下 Transformer 的注意力机制"):
     st.chat_message("user").markdown(question)
     with st.chat_message("assistant"):
-        st.query_params["session"] = session_id = session_id or uuid.uuid4().hex
+        if not session_id:
+            st.query_params["session"] = session_id = uuid.uuid4().hex
+            sessions.set_mode(session_id, mode)
         answer(session_id, question)
