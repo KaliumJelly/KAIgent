@@ -120,10 +120,13 @@ class Compactor:
         prefix: str,
         summarize: Summarize,
         scale: float = 1.0,
+        open_from: int | None = None,
     ):
-        """question 是当前问题在 messages 里的位置，它前面都是已经答完的问题；prefix 是系统提示词和工具说明。"""
+        """question 是当前问题在 messages 里的位置；prefix 是系统提示词和工具说明。
+        open_from 之前都是已经答完的问题，不填就是 question；前一个问题没答完时，它从那个问题开始，那里的资料可能还要用。"""
         self._policy, self._store, self._summarize = policy, store, summarize
-        self._messages, self._question = messages, question
+        self._messages, self.question = messages, question
+        self.open_from = question if open_from is None else open_from
         self.summary_failed = False
         self.scale = scale
         self.set_prefix(prefix)
@@ -176,7 +179,7 @@ class Compactor:
         if not force and self._over(policy.full_trigger) and len(self._messages) > 1:
             prompt = SUMMARY_PROMPT.format(current=CURRENT_PROMPT, limit=self._limit(FULL_SUMMARY_LIMIT))
             end = self._unread_start()
-            if spent := await self._replace_with_summary(end, [self._messages[self._question], *self._messages[end:]], prompt):
+            if spent := await self._replace_with_summary(end, [self._messages[self.question], *self._messages[end:]], prompt):
                 level = 3
                 usage.append(spent)
         if not level:
@@ -186,8 +189,8 @@ class Compactor:
     def _summary_end(self, force: bool) -> int:
         """二级压缩写到哪条消息之前；没有可以压缩的问答，或者压完仍然要做三级时，返回 0。"""
         policy = self._policy
-        rounds = [i for i, m in enumerate(self._messages[: self._question]) if m["role"] == "user" and not _is_summary(m)]
-        ends = [*rounds, self._question][1 : len(rounds) - policy.keep_rounds + 1]
+        rounds = [i for i, m in enumerate(self._messages[: self.question]) if m["role"] == "user" and not _is_summary(m)]
+        ends = [*rounds, self.question][1 : len(rounds) - policy.keep_rounds + 1]
         if not ends or force:
             return ends[-1] if ends else 0
         # 停在明显低于 trigger 的地方，否则每一轮都要重写摘要，缓存也跟着失效。
@@ -200,9 +203,9 @@ class Compactor:
     def _unread_start(self) -> int:
         """三级压缩写到哪条消息之前。没读过的工具结果放得下就留着，否则模型看不到原文，只能反复重读、反复压缩。"""
         start = (self._replies() or [0])[-1]
-        if start <= self._question or start == len(self._messages) - 1:
+        if start <= self.question or start == len(self._messages) - 1:
             return len(self._messages)
-        kept = [self._messages[self._question], *self._messages[start:]]
+        kept = [self._messages[self.question], *self._messages[start:]]
         after = self._prefix_tokens * self.scale + self._limit(FULL_SUMMARY_LIMIT) + self._scaled(kept)
         # 前面没有别的内容时，留着它就什么也没压掉。
         fits = after <= self._policy.full_trigger * self._policy.window and start > 1
@@ -224,7 +227,7 @@ class Compactor:
         replies = self._replies()
         recent = replies[-1 - policy.keep_steps] if len(replies) > policy.keep_steps else 0
         if policy.strategy == "aggressive":
-            folded += self._fold(lambda index, message: index < self._question)
+            folded += self._fold(lambda index, message: index < self.open_from)
             self._drop_reasoning()
         if force or self._over(policy.trigger):
             # 旧问题的思考过程不再需要，一起删掉。折叠一次缓存就失效一次，所以一次折完，不分几次。
@@ -255,7 +258,8 @@ class Compactor:
             f"原文里有当时的对话和每个工具结果的 id；需要细节时，一次只读一份。\n\n{text}\n\nhistory_read 的 id：{id}"
         )
         self._messages[:] = [{"role": "user", "content": summary}, *kept]
-        self._question = 1 + max(self._question - end, 0)
+        self.question = 1 + max(self.question - end, 0)
+        self.open_from = 1 + max(self.open_from - end, 0)
         self._estimated = self._estimate()
         return usage
 
@@ -307,7 +311,7 @@ class Compactor:
     def _drop_reasoning(self) -> None:
         """删掉旧问题的思考过程。网关会按工具调用的 id 把它补回来，所以 id 也一起换掉，调用和结果仍然对应。"""
         renamed: dict[str, str] = {}
-        for index, message in enumerate(self._messages[: self._question]):
+        for index, message in enumerate(self._messages[: self.open_from]):
             if message["role"] == "tool" and message["tool_call_id"] in renamed:
                 self._replace(index, {**message, "tool_call_id": renamed[message["tool_call_id"]]})
             elif message["role"] == "assistant":

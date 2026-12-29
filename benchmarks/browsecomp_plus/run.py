@@ -146,7 +146,8 @@ def recorded(complete: Any) -> Any:
         summary = messages[-1]["role"] == "user" and messages[-1]["content"].startswith(SUMMARY_START)
         if not summary and recorder.used_up:
             # 第一条是系统提示词。上一批工具结果都已经在里面，所以每个工具调用都有对应的结果。
-            raise RequestLimit([message for message in messages[1:] if message["content"] != loop.LIMIT_NOTICE])
+            notices = loop.LIMIT_NOTICES.values()
+            raise RequestLimit([message for message in messages[1:] if message["content"] not in notices])
         for attempt in itertools.count(1):
             await monitor.before(recorder)
             started = time.perf_counter()

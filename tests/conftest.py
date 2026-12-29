@@ -23,5 +23,6 @@ def memory_store(monkeypatch, tmp_path):
     for module in (chat, tidy, trash):
         monkeypatch.setattr(module, "default_sessions", lambda: sessions)
         monkeypatch.setattr(module, "default_memory", lambda: memory)
+    monkeypatch.setattr(settings, "FILES_DIR", tmp_path / "files")
     monkeypatch.setattr(settings, "MEMORY_TIDY", False)  # 要测的地方再打开
     return store

@@ -502,11 +502,11 @@ def test_context_limit_makes_the_agent_answer(model):  # noqa: F811
         return "资料" * 1000
 
     seen = model(lambda messages, allow_tools: says("", call("lookup")) if allow_tools else says("根据已有资料回答"))
-    result = run("问题", lookup, strategy="none", window=1000)
+    result = run("问题", lookup, strategy="none", window=2200)
     assert (result.answer, result.stop_reason, len(result.steps)) == ("根据已有资料回答", "context_limit", 2)
     assert not seen[-1][1]
-    assert seen[-1][0][-1]["content"] == loop.LIMIT_NOTICE
-    assert loop.LIMIT_NOTICE not in [m["content"] for m in result.messages]  # 不带进下一个问题
+    assert seen[-1][0][-1]["content"] == loop.LIMIT_NOTICES["context_limit"]
+    assert loop.LIMIT_NOTICES["context_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
 
 
 def test_compact_command(model):  # noqa: F811

@@ -14,10 +14,13 @@ load_dotenv(PROJECT_ROOT / ".env")
 MODEL = "deepseek-flash"
 MODEL_BASE_URL = "https://api.deepseek.com"
 MODEL_KEY = "DS_API"
+MODEL_RETRY_DELAYS_S = (1, 2, 4)  # 断线、限流和服务端错误时重试，每次等这么久
 MODEL_TIMEOUT_S = 300
+MAX_STEPS = 100  # 一个问题最多成功请求模型这么多次，最后一次不能再用工具；续跑后接着累计
 # 思考内容也算在内，设小了可能只有思考、没有正文。
 MODEL_MAX_TOKENS = 32768
-TOOL_TIMEOUT_S = 60
+TOOL_TIMEOUT_S = 90  # 一次工具调用最多用这么久，包括重试
+REQUEST_TIMEOUT_S = 30  # 工具里的一次网络请求
 
 # 上下文压缩，三级压缩和各策略的做法见 compaction.py。
 # 窗口和阈值与 BrowseComp-Plus 评测一致，见 benchmarks/browsecomp_plus/results。
@@ -34,8 +37,13 @@ MEMORY_TIDY = True  # 每次回答后，在后台把漏记的内容补进长期�
 # 本地数据：归档的工具结果原文。
 DATA_DIR = PROJECT_ROOT / "data"
 
+# file_read 和 file_write 只能用这个文件夹。
+FILES_DIR = Path(os.getenv("KAIGENT_FILES_DIR") or DATA_DIR / "files")
+
 # KAIStudy 项目的位置，默认和 KAIgent 放在同一个目录下。
 KAISTUDY_DIR = Path(os.getenv("KAISTUDY_DIR") or PROJECT_ROOT.parent / "KAIStudy")
+# 填了就连接这个地址上已经启动的 KAIStudy，不再自己启动，Docker 里用这种方式。
+KAISTUDY_URL = os.getenv("KAISTUDY_URL", "").strip()
 
 
 def require_key(name: str) -> str:

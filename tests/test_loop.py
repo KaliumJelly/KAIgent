@@ -83,13 +83,17 @@ def test_tool_errors_go_back_to_the_model(model):
     assert result.answer == "好的"
 
 
-def test_steps_are_not_limited(model):
+def test_last_step_answers_without_tools(model, monkeypatch):
     async def lookup():
         return "资料"
 
-    model(lambda messages, _: says("", call("lookup")) if len(messages) < 100 else says("查完了"))
+    monkeypatch.setattr(loop.settings, "MAX_STEPS", 5)
+    seen = model(lambda messages, allow_tools: says("", call("lookup")) if allow_tools else says("只查到这些"))
     result = run("问题", lookup)
-    assert (result.answer, result.stop_reason, len(result.steps)) == ("查完了", "answer", 50)
+    assert (result.answer, result.stop_reason, len(result.steps)) == ("只查到这些", "step_limit", 5)
+    assert [allow_tools for _, allow_tools in seen] == [True] * 4 + [False]
+    assert seen[-1][0][-1]["content"] == loop.LIMIT_NOTICES["step_limit"]
+    assert loop.LIMIT_NOTICES["step_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
 
 
 def test_tools_in_one_turn_run_together(model):
@@ -208,5 +212,5 @@ def test_stream_is_put_back_together(monkeypatch):
 
 
 def test_broken_stream_is_not_taken_as_an_answer(monkeypatch):
-    with pytest.raises(RuntimeError, match="断开"):
+    with pytest.raises(loop.Broken, match="断开"):
         stream_from(monkeypatch, chunk(content="说到一半"))

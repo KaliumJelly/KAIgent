@@ -16,7 +16,7 @@ T = TypeVar("T")
 
 class KnowledgeBase:
     def __init__(self, server: Any):
-        """server 是启动命令；测试时也可以传进程内的 MCPServer。"""
+        """server 是启动命令，或者已经启动的服务的网址；测试时也可以传进程内的 MCPServer。"""
         self._server = server
         self._lock = asyncio.Lock()
         self._client: Client | None = None

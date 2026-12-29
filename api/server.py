@@ -126,7 +126,7 @@ async def query(request: Request, payload: QueryRequest) -> dict[str, Any]:
 
 
 async def _events(question: str, session_id: str | None) -> AsyncGenerator[str, None]:
-    """依次发送 text、tool 事件，最后是 done 或 error。客户端断开时停止运行。"""
+    """依次发送 text、tool、restart 事件，最后是 done 或 error。客户端断开时停止运行。"""
     queue: asyncio.Queue[Event | None] = asyncio.Queue()
     task = asyncio.create_task(_answer(question, session_id, queue.put_nowait))
     task.add_done_callback(lambda _: queue.put_nowait(None))

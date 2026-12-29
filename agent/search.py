@@ -1,11 +1,11 @@
-"""内置搜索工具：博查网页搜索和 Semantic Scholar 论文搜索。只负责请求和整理结果。"""
+"""内置搜索工具：博查网页搜索和 Semantic Scholar 论文搜索。只负责请求和整理结果，重试在 executor.py。"""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from functools import cache
 from typing import Any
 
@@ -15,9 +15,8 @@ from agent import settings
 
 WEB_ENDPOINT = "https://api.bochaai.com/v1/web-search"
 PAPER_ENDPOINT = "https://api.semanticscholar.org/graph/v1/paper/search"
-PAPER_FIELDS = "title,authors,year,venue,citationCount,abstract,url"
+PAPER_FIELDS = "title,authors,year,venue,citationCount,abstract,url,externalIds,openAccessPdf"
 MAX_RESULTS = 5
-RETRY_DELAYS_S = (1, 2, 4, 8)
 # Semantic Scholar 的 key 每秒只允许 1 次请求，留出网络波动的余量。
 PAPER_INTERVAL_S = 1.5
 _next_paper_at = 0.0
@@ -49,10 +48,10 @@ async def web_search(query: str) -> str:
 async def paper_search(query: str) -> str:
     # 没有 key 时使用公开的限流版本。
     key = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+    await _wait_for_paper_slot()
     payload = await _request(
         "GET",
         PAPER_ENDPOINT,
-        before_send=_wait_for_paper_slot,
         headers={"x-api-key": key} if key else {},
         params={"query": query, "limit": MAX_RESULTS, "fields": PAPER_FIELDS},
     )
@@ -65,9 +64,17 @@ async def paper_search(query: str) -> str:
             "citations": paper.get("citationCount"),
             "abstract": paper.get("abstract"),
             "url": paper.get("url"),
+            "pdf": _pdf(paper),
         }
         for paper in payload.get("data") or []
     )
+
+
+def _pdf(paper: dict[str, Any]) -> str | None:
+    """能免费读全文的地址，交给 paper_read。"""
+    if arxiv := (paper.get("externalIds") or {}).get("ArXiv"):
+        return f"https://arxiv.org/pdf/{arxiv}"
+    return (paper.get("openAccessPdf") or {}).get("url") or None
 
 
 async def _wait_for_paper_slot() -> None:
@@ -86,23 +93,10 @@ def _to_text(results: Iterable[dict[str, Any]]) -> str:
 
 @cache
 def _http() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=settings.TOOL_TIMEOUT_S)
+    return httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_S)
 
 
-async def _request(
-    method: str, url: str, before_send: Callable[[], Awaitable[None]] | None = None, **kwargs: Any
-) -> dict[str, Any]:
-    """限流、服务端错误和网络错误会重试，其他错误直接抛出。每次发送前（包括重试）先等 before_send。"""
-    for delay in (*RETRY_DELAYS_S, None):
-        if before_send is not None:
-            await before_send()
-        try:
-            response = await _http().request(method, url, **kwargs)
-            if delay is None or not (response.status_code == 429 or response.status_code >= 500):
-                response.raise_for_status()
-                return response.json()
-        except httpx.TransportError:
-            if delay is None:
-                raise
-        await asyncio.sleep(delay)
-    raise AssertionError("不会执行到这里")
+async def _request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+    response = await _http().request(method, url, **kwargs)
+    response.raise_for_status()
+    return response.json()

@@ -11,6 +11,8 @@ from agent.toolbox import open_toolbox
 def show(event: Event) -> None:
     if event["type"] == "tool":
         print(f"\n[{event['name']}] {event['arguments']}", flush=True)
+    elif event["type"] == "restart":
+        print("\n[连接断开，重新生成]", flush=True)
     else:
         print(event["text"], end="", flush=True)
 

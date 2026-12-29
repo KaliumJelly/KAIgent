@@ -11,6 +11,7 @@ dependencies = [
     "openai>=3,<4",
     "opentelemetry-exporter-otlp-proto-http>=1.42",
     "opentelemetry-sdk>=1.42",
+    "pypdfium2>=5.16.1",
     "python-dotenv>=1.2",
     "slowapi>=0.1.10",
     "streamlit>=1.56",
@@ -20,6 +21,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8"]
+eval = ["ragas>=0.4.4,<0.5"]
 
 [tool.uv]
 package = false

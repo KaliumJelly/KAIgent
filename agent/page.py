@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import socket
 from functools import cache
+from typing import Any
 
 import httpx
 import trafilatura
@@ -35,20 +36,32 @@ def read_part(text: str, start: int, label: str) -> str:
 
 
 async def _read(url: str) -> str:
-    async with _http().stream("GET", url) as response:
+    kind, body, charset = await _fetch(url, MAX_BYTES, readable=True)
+    if "html" in kind:
+        # 解析大页面要一两秒，放到线程里，不挡住其他请求。
+        return await asyncio.to_thread(trafilatura.extract, body, output_format="markdown") or ""
+    return body.decode(charset, errors="replace")
+
+
+async def download(url: str, limit: int, **options: Any) -> tuple[str, bytes]:
+    """下载不超过 limit 字节的内容，返回类型和内容。其他读网址的工具也用它，都不能访问内网。"""
+    return (await _fetch(url, limit, **options))[:2]
+
+
+async def _fetch(url: str, limit: int, readable: bool = False, **options: Any) -> tuple[str, bytes, str]:
+    """返回类型、内容和编码。readable：只要网页和文本。"""
+    async with _http().stream("GET", url, **options) as response:
         response.raise_for_status()
         kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if not (kind.startswith("text/") or kind.endswith(("json", "xml"))):
-            raise ValueError(f"只能打开网页和文本，这个网址是 {kind or '未知类型'}")
+        if readable and not (kind.startswith("text/") or kind.endswith(("json", "xml"))):
+            hint = "，用 paper_read 读" if "pdf" in kind else ""
+            raise ValueError(f"只能打开网页和文本，这个网址是 {kind or '未知类型'}{hint}")
         body = bytearray()
         async for chunk in response.aiter_bytes():
             body += chunk
-            if len(body) > MAX_BYTES:
-                raise ValueError("页面太大，没有读取")
-    if "html" in kind:
-        # 解析大页面要一两秒，放到线程里，不挡住其他请求。
-        return await asyncio.to_thread(trafilatura.extract, bytes(body), output_format="markdown") or ""
-    return body.decode(response.encoding or "utf-8", errors="replace")
+            if len(body) > limit:
+                raise ValueError(f"内容超过 {limit // 1_000_000} MB，没有读取")
+        return kind, bytes(body), response.encoding or "utf-8"
 
 
 async def _refuse_private(request: httpx.Request) -> None:
@@ -68,7 +81,7 @@ async def _refuse_private(request: httpx.Request) -> None:
 @cache
 def _http() -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        timeout=settings.TOOL_TIMEOUT_S,
+        timeout=settings.REQUEST_TIMEOUT_S,
         follow_redirects=True,
         headers={"User-Agent": "KAIgent/2.0"},
         event_hooks={"request": [_refuse_private]},
