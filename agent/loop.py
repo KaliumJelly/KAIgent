@@ -16,6 +16,7 @@ from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 
 from agent import settings
 from agent.compaction import HISTORY_READ, Compaction, Compactor
+from agent.executor import execute, run_in_order
 from agent.store import Store, default_store
 from agent.toolbox import Toolbox
 from agent.trace import span
@@ -181,6 +182,13 @@ async def run_agent(
         run.first_text_s = None
         on_event({"type": "restart"})
 
+    def call_tool(name: str, arguments: dict[str, Any]) -> Any:
+        if extra := next((extra for extra in extras if extra.accepts(name, arguments)), None):
+            return extra.call(name, arguments)
+        if name == HISTORY_READ:
+            return context.read(**arguments)
+        return toolbox.call(name, arguments)
+
     async def run_tools(calls: list[dict[str, Any]], finished: dict[int, dict[str, Any]]) -> None:
         step = len(run.steps) - 1
 
@@ -188,12 +196,12 @@ async def run_agent(
             if index in finished:
                 return finished[index]
             on_event({"type": "tool", **function})
-            done = await _run_tool(toolbox, context, extras, function)
+            done = await execute(function, call_tool)
             if saver:
                 saver.save_tool(step, index, done)
             return done
 
-        results = await asyncio.gather(*(one(index, call["function"]) for index, call in enumerate(calls)))
+        results = await run_in_order([call["function"] for call in calls], one)
         run.steps[step]["tool_calls"] = results
         context.add(
             *({"role": "tool", "tool_call_id": call["id"], "content": done["result"]} for call, done in zip(calls, results))
@@ -301,34 +309,6 @@ def _can_retry(error: BaseException) -> bool:
     if isinstance(error, APIStatusError):
         return error.status_code in (408, 429) or error.status_code >= 500
     return isinstance(error, (Broken, APIConnectionError, APIError, httpx.TransportError))
-
-
-async def _run_tool(
-    toolbox: Toolbox, context: Compactor, extras: Sequence[Extra], function: dict[str, str]
-) -> dict[str, Any]:
-    """执行一次工具调用。出错时把原因交给模型，由它决定重试、换工具还是放弃。"""
-    name, arguments = function["name"], function["arguments"]
-    started = time.perf_counter()
-    with span(name, "TOOL", arguments) as current:
-        try:
-            values = json.loads(arguments or "{}")
-            if extra := next((extra for extra in extras if extra.accepts(name, values)), None):
-                result = extra.call(name, values)
-            elif name == HISTORY_READ:
-                result = context.read(**values)
-            else:
-                result = await toolbox.call(name, values)
-            ok = True
-        except Exception as exc:
-            result, ok = f"工具调用失败：{type(exc).__name__}: {exc}", False
-        current.set_attribute("output.value", result)
-    return {
-        "name": name,
-        "arguments": arguments,
-        "result": result,
-        "ok": ok,
-        "elapsed_s": round(time.perf_counter() - started, 2),
-    }
 
 
 @cache

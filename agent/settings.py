@@ -19,7 +19,8 @@ MODEL_TIMEOUT_S = 300
 MAX_STEPS = 100  # 一个问题最多成功请求模型这么多次，最后一次不能再用工具；续跑后接着累计
 # 思考内容也算在内，设小了可能只有思考、没有正文。
 MODEL_MAX_TOKENS = 32768
-TOOL_TIMEOUT_S = 60
+TOOL_TIMEOUT_S = 90  # 一次工具调用最多用这么久，包括重试
+REQUEST_TIMEOUT_S = 30  # 工具里的一次网络请求
 
 # 上下文压缩，三级压缩和各策略的做法见 compaction.py。
 # 窗口和阈值与 BrowseComp-Plus 评测一致，见 benchmarks/browsecomp_plus/results。

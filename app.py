@@ -96,7 +96,11 @@ def show(turn_id: int, run: Run) -> None:
     calls = [(number, call) for number, step in enumerate(run.steps, 1) for call in step["tool_calls"]]
     with st.expander(f"{run.elapsed_s}s，{len(run.steps)} 轮，{len(calls)} 次工具调用，结束原因：{run.stop_reason}"):
         for index, (number, call) in enumerate(calls):
-            st.markdown(f"**第 {number} 轮 · {call['name']}** · {call['elapsed_s']}s" + ("" if call["ok"] else " · 失败"))
+            st.markdown(
+                f"**第 {number} 轮 · {call['name']}** · {call['elapsed_s']}s"
+                + (f" · 重试 {call['retries']} 次" if call.get("retries") else "")
+                + ("" if call["ok"] else " · 失败")
+            )
             st.code(call["arguments"], language="json")
             st.text_area("结果", call["result"], height=160, key=f"{turn_id}-{index}")
 

@@ -68,7 +68,7 @@ async def _refuse_private(request: httpx.Request) -> None:
 @cache
 def _http() -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        timeout=settings.TOOL_TIMEOUT_S,
+        timeout=settings.REQUEST_TIMEOUT_S,
         follow_redirects=True,
         headers={"User-Agent": "KAIgent/2.0"},
         event_hooks={"request": [_refuse_private]},
