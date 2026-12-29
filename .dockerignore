@@ -1,0 +1,7 @@
+# 只放镜像需要的文件，密钥、数据和题集都不会进去
+*
+!pyproject.toml
+!uv.lock
+!agent/
+!api/
+**/__pycache__/

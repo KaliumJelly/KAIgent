@@ -42,6 +42,8 @@ FILES_DIR = Path(os.getenv("KAIGENT_FILES_DIR") or DATA_DIR / "files")
 
 # KAIStudy 项目的位置，默认和 KAIgent 放在同一个目录下。
 KAISTUDY_DIR = Path(os.getenv("KAISTUDY_DIR") or PROJECT_ROOT.parent / "KAIStudy")
+# 填了就连接这个地址上已经启动的 KAIStudy，不再自己启动，Docker 里用这种方式。
+KAISTUDY_URL = os.getenv("KAISTUDY_URL", "").strip()
 
 
 def require_key(name: str) -> str:

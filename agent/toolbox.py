@@ -155,6 +155,8 @@ class Toolbox:
 
 
 def open_toolbox() -> Toolbox:
+    if settings.KAISTUDY_URL:
+        return Toolbox(KnowledgeBase(settings.KAISTUDY_URL))
     if not settings.KAISTUDY_DIR.is_dir():
         logger.warning("没有找到 KAIStudy（%s），知识库工具不可用", settings.KAISTUDY_DIR)
         return Toolbox()

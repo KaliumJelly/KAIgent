@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS progress_choices (
 CREATE TABLE IF NOT EXISTS permissions (
     session_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual', always TEXT NOT NULL DEFAULT '[]'
 );
+-- 在 Phoenix 里有记录的会话；彻底删除会话后 purged 为 1，等 Phoenix 里的记录也删掉再去掉这一行。
+CREATE TABLE IF NOT EXISTS traced (session_id TEXT PRIMARY KEY, purged INTEGER NOT NULL DEFAULT 0);
 -- 搜索用的索引，rowid 就是 turns.id，内容先经过 _spaced 处理。
 CREATE VIRTUAL TABLE IF NOT EXISTS turn_words USING fts5(question, answer, tokenize = 'porter unicode61');
 """
@@ -159,7 +161,19 @@ class Sessions:
                 self._db.execute(f"DELETE FROM {table} WHERE turn_id IN {turns}", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
             self._db.execute("DELETE FROM permissions WHERE session_id = ?", (session_id,))
+            self._db.execute("UPDATE traced SET purged = 1 WHERE session_id = ?", (session_id,))
             self._db.execute("INSERT INTO turn_words (turn_words) VALUES ('optimize')")  # 索引里删掉的词要合并后才真正消失
+
+    def traced(self, session_id: str) -> None:
+        """记下这个会话在 Phoenix 里有记录。"""
+        self._change("INSERT INTO traced (session_id) VALUES (?) ON CONFLICT DO UPDATE SET purged = 0", session_id)
+
+    def traces_to_forget(self) -> list[str]:
+        """已经彻底删除、但 Phoenix 里的记录还没删的会话。"""
+        return [row["session_id"] for row in self._query("SELECT session_id FROM traced WHERE purged")]
+
+    def trace_forgotten(self, session_id: str) -> None:
+        self._change("DELETE FROM traced WHERE session_id = ? AND purged", session_id)
 
     def load(self, session_id: str) -> list[Turn]:
         """按顺序返回最新一支里的问题；没有这个会话时返回空列表。"""

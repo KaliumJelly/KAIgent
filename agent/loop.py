@@ -389,11 +389,18 @@ async def complete(
             message["reasoning_content"] = reasoning
         if calls:
             message["tool_calls"] = [calls[index] for index in sorted(calls)]
-        current.set_attribute("output.value", json.dumps(message, ensure_ascii=False))
-    details = usage.prompt_tokens_details
-    tokens = {
-        "input": usage.prompt_tokens,
-        "cached": (details.cached_tokens or 0) if details else 0,  # input 里命中缓存的部分
-        "output": usage.completion_tokens,
-    }
+        details = usage.prompt_tokens_details
+        tokens = {
+            "input": usage.prompt_tokens,
+            "cached": (details.cached_tokens or 0) if details else 0,  # input 里命中缓存的部分
+            "output": usage.completion_tokens,
+        }
+        current.set_attributes({
+            "output.value": json.dumps(message, ensure_ascii=False),
+            "llm.model_name": settings.MODEL,
+            "llm.token_count.prompt": tokens["input"],
+            "llm.token_count.prompt_details.cache_read": tokens["cached"],
+            "llm.token_count.completion": tokens["output"],
+            "llm.token_count.total": tokens["input"] + tokens["output"],
+        })
     return message, finish_reason, tokens, round(ttft or 0.0, 2)

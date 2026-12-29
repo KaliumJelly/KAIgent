@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Any
 
-from agent import settings
+from agent import settings, trace
 from agent.compaction import Compaction
 from agent.loop import run_agent
 from agent.memory import MemoryTools, default_memory
@@ -86,7 +86,10 @@ async def _tidy(turns: list[Past]) -> dict[str, Any]:
     said = [(turn.date, turn.question) for turn in [*(turn for turn in branch if turn.id not in new), *turns]]
     tools = MemoryTools(memory, None, turns[0].session_id, said, origin="自动整理")
     prompt = PROMPT.format(before=f"# 前文，已经整理过\n\n{_text(before)}\n\n" if before else "", new=_text(turns))
-    run = await run_agent(prompt, _NoTools(), compaction=Compaction(strategy="none"), extras=[tools])
+    if trace.ENABLED:
+        default_sessions().traced(turns[0].session_id)
+    with trace.session(turns[0].session_id):
+        run = await run_agent(prompt, _NoTools(), compaction=Compaction(strategy="none"), extras=[tools])
     usage = {key: sum(step["usage"].get(key, 0) for step in run.steps) for key in ("input", "cached", "output")}
     logger.info("整理了 %d 轮，改了 %d 份记忆，%d 次请求，%s", len(turns), len(tools.changed), len(run.steps), usage)
     changes = [{"file": file, "before": first, "after": last} for file, (first, last) in tools.changed.items()]

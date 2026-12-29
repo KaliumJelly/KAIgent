@@ -1,12 +1,57 @@
+# docker compose up --build -d
+#   API      http://localhost:8000/docs
+#   Phoenix  http://localhost:6006，默认不启动；要看 Trace 时，在 .env 里加一行 COMPOSE_PROFILES=trace
+# 密钥从系统环境变量或 .env 读取，不写进镜像。端口只对本机开放。
+# 不要和直接在本机运行的 KAIgent 同时使用，它们共用 data/ 里的数据库。
 services:
   kaigent:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      - DS_API
+      DS_API:
+      GITHUB_TOKEN:
+      KAISTUDY_URL: http://kaistudy:8765/mcp
+      KAIGENT_FILES_DIR: /app/files
+      TRACE_ENABLED: ${COMPOSE_PROFILES:+true}
+      PHOENIX_ENDPOINT: http://phoenix:6006/v1/traces
     volumes:
       - ./data:/app/data
+      - ${KAIGENT_FILES_DIR:-./data/files}:/app/files
+    # 知识库没启动好也能提问，好了以后自动接上
+    depends_on:
+      - kaistudy
     restart: unless-stopped
+
+  kaistudy:
+    build: ${KAISTUDY_DIR:-../KAIStudy}
+    environment:
+      Qwen_API:
+    volumes:
+      - ${KAISTUDY_DIR:-../KAIStudy}/data:/app/data
+    restart: unless-stopped
+
+  phoenix:
+    profiles: [trace]
+    image: arizephoenix/phoenix:version-23.4.0
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      # 端口只对本机开放，所以不用登录；要给别的电脑访问时，必须先打开登录
+      PHOENIX_ENABLE_AUTH: "false"
+      # 只用来看记录，关掉自带的助手和它的命令行、联网工具
+      PHOENIX_DISABLE_AGENT_ASSISTANT: "true"
+      PHOENIX_AGENTS_DISABLE_BASH: "true"
+      PHOENIX_AGENTS_DISABLE_WEB_ACCESS: "true"
+      PHOENIX_AGENTS_DISABLE_GITHUB: "true"
+    volumes:
+      - phoenix:/data
+    restart: unless-stopped
+
+volumes:
+  phoenix:

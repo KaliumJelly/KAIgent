@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any
 
+from agent import trace
 from agent.history import HISTORY_SEARCH, HistoryTools
 from agent.loop import COMPACT_COMMAND, Event, Message, Progress, Run, run_agent
 from agent.memory import MemoryTools, default_memory
@@ -66,6 +67,8 @@ async def _run(
 ) -> Run:
     """跑最后一个问题。存过进度就从那里接着跑，没有就从头开始。"""
     *before, turn = turns
+    if trace.ENABLED:
+        sessions.traced(session_id)
     async with _alive(sessions, turn.id):
         said = [(turn.date, turn.question) for turn in turns]
         remembered = MemoryTools(default_memory(), sessions.memory(session_id), session_id, said, partial(settled, session_id))
@@ -86,7 +89,8 @@ async def _run(
         saver = _Saver(sessions, session_id, turn.id, remembered)
         store = default_store().owned(session_id)
         options["permit"] = Permission(sessions, session_id, turn.id, attended)
-        run = await run_agent(question, toolbox, history, on_event, store=store, extras=extras, saver=saver, **options)
+        with trace.session(session_id):
+            run = await run_agent(question, toolbox, history, on_event, store=store, extras=extras, saver=saver, **options)
         sessions.finish(turn.id, run)
         sessions.save_memory(session_id, remembered.state)
     return run
