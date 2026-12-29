@@ -6,17 +6,18 @@ import pytest
 os.environ["TRACE_ENABLED"] = "false"
 os.environ["DS_API"] = "test"
 
-from agent import chat, loop, settings, tidy, trash
-from agent.memory import Memory
-from agent.sessions import Sessions
-from agent.store import Store
+from agent import settings
+from agent.harness import chat, runner, tidy, trash
+from agent.harness.memory import Memory
+from agent.harness.sessions import Sessions
+from agent.harness.store import Store
 
 
 @pytest.fixture(autouse=True)
 def memory_store(monkeypatch, tmp_path):
     """不写本机的数据库和长期记忆。"""
     store = Store(":memory:")
-    for module in (loop, chat, trash):
+    for module in (runner, chat, trash):
         monkeypatch.setattr(module, "default_store", lambda: store)
     sessions = Sessions(":memory:")
     memory = Memory(tmp_path / "memory", tmp_path / "memory.db")

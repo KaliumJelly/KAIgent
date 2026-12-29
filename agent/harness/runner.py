@@ -1,0 +1,167 @@
+"""装配一次运行：系统提示词、上下文压缩和工具都准备好，交给 runtime 的循环。"""
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable, Sequence
+from typing import Any, Protocol
+
+from agent.harness import prompts
+from agent.harness.compaction import HISTORY_READ, Compaction, Compactor
+from agent.harness.rules import RULES
+from agent.harness.store import Store, default_store
+from agent.harness.toolbox import Toolbox
+from agent.llm.client import Message, ask
+from agent.runtime.loop import Event, Progress, Run, Saver, run_loop
+
+COMPACT_COMMAND = "/compact"
+
+
+class Extra(Protocol):
+    """只属于这个会话的工具，例如长期记忆。prompt 加进系统提示词，平时不能变，否则缓存失效；
+    对话写成摘要后，前面的缓存已经失效，这时调用 refresh，可以换成新的。"""
+
+    schemas: list[dict[str, Any]]
+    prompt: str
+
+    async def refresh(self) -> None: ...
+
+    def accepts(self, name: str, arguments: dict[str, Any]) -> bool: ...
+
+    def call(self, name: str, arguments: dict[str, Any]) -> str: ...
+
+
+class PromptedContext:
+    """系统提示词加上会压缩的对话。对话写成摘要后，系统提示词也换成新的。"""
+
+    def __init__(
+        self,
+        policy: Compaction,
+        store: Store,
+        messages: list[Message],
+        question: int,
+        toolbox: Toolbox,
+        extras: Sequence[Extra],
+        schemas: list[dict[str, Any]],
+        token_scale: float,
+        open_from: int | None,
+    ):
+        """schemas 是除 history_read 以外的工具说明。"""
+        self.messages = messages
+        self._toolbox, self._extras = toolbox, extras
+        self._tools = json.dumps(schemas, ensure_ascii=False)
+        self._system = self._prompt()
+        self._compactor = Compactor(
+            policy, store, messages, question, self._system + self._tools, self._summarize, token_scale, open_from
+        )
+        self.schemas = [*schemas, *self._compactor.schemas]
+        self.add, self.add_reply, self.read = self._compactor.add, self._compactor.add_reply, self._compactor.read
+
+    @property
+    def question(self) -> int:
+        return self._compactor.question
+
+    @property
+    def open_from(self) -> int:
+        return self._compactor.open_from
+
+    @property
+    def scale(self) -> float:
+        return self._compactor.scale
+
+    @property
+    def overflowed(self) -> bool:
+        return self._compactor.overflowed
+
+    @property
+    def summary_failed(self) -> bool:
+        return self._compactor.summary_failed
+
+    def request(self) -> list[Message]:
+        return [{"role": "system", "content": self._system}, *self.messages]
+
+    async def compact(self, force: bool = False) -> dict[str, Any] | None:
+        done = await self._compactor.compact(force)
+        if done and done["level"] > 1:
+            for extra in self._extras:
+                await extra.refresh()
+            self._system = self._prompt()
+            self._compactor.set_prefix(self._system + self._tools)
+        return done
+
+    def _prompt(self) -> str:
+        return prompts.system_prompt(self._toolbox.instructions, [extra.prompt for extra in self._extras])
+
+    async def _summarize(self, covered: list[Message]) -> tuple[str, dict[str, int]]:
+        return await _summarize([{"role": "system", "content": self._system}, *covered], self.schemas)
+
+
+async def run_agent(
+    question: str,
+    toolbox: Toolbox,
+    history: list[Message] | None = None,
+    on_event: Callable[[Event], None] = lambda event: None,
+    compaction: Compaction = Compaction(),
+    store: Store | None = None,
+    token_scale: float = 1.0,
+    extras: Sequence[Extra] = (),
+    saver: Saver | None = None,
+    resume: Progress | None = None,
+    open_from: int | None = None,
+    permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
+) -> Run:
+    """回答一个问题。填了 resume 就从停下的地方接着跑，不再看 history 和 token_scale。
+    history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。
+    permit 说明第几步的第几个工具能不能执行，见 permission.py；要等用户决定时抛出 NeedsApproval。"""
+    started = time.perf_counter() - (resume.run.elapsed_s if resume else 0)
+    schemas = await toolbox.schemas()
+    for extra in extras:
+        schemas = [*schemas, *extra.schemas]
+    manual = question.strip() == COMPACT_COMMAND
+    if resume:
+        messages, token_scale = [*resume.run.messages], resume.run.token_scale
+        position, open_from = resume.question, resume.open_from
+    else:
+        messages, position = [*(history or [])], len(history or [])
+        if not manual:
+            messages.append({"role": "user", "content": question})
+    context = PromptedContext(
+        compaction, store or default_store(), messages, position, toolbox, extras, schemas, token_scale, open_from
+    )
+    if manual:
+        return await _compact_now(context, started)
+
+    def call_tool(name: str, arguments: dict[str, Any]) -> Any:
+        if extra := next((extra for extra in extras if extra.accepts(name, arguments)), None):
+            return extra.call(name, arguments)
+        if name == HISTORY_READ:
+            return context.read(**arguments)
+        return toolbox.call(name, arguments)
+
+    return await run_loop(
+        question, context, context.schemas, call_tool, RULES, prompts.LIMIT_NOTICES, on_event, saver, resume, permit, started
+    )
+
+
+async def _compact_now(context: PromptedContext, started: float) -> Run:
+    """用户主动压缩，不提问。"""
+    done = await context.compact(force=True)
+    if done:
+        answer = f"已压缩：上下文从约 {done['before']} token 减到约 {done['after']} token。"
+    else:
+        answer = "没有可以压缩的内容。"
+    if context.summary_failed:
+        answer += "较早的问答没有写成摘要，保留了原文。"
+    elapsed_s = round(time.perf_counter() - started, 2)
+    return Run(answer, "compact", elapsed_s, messages=context.messages, token_scale=context.scale)
+
+
+async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
+    """写摘要。系统提示词和工具说明都和平时一样，这样才能用上前面的缓存；模型仍去调用工具时，禁用工具再要求一次。"""
+    spent = {"input": 0, "cached": 0, "output": 0}
+    for allow_tools in (True, False):
+        reply, finish_reason, usage, _ = await ask(messages, schemas, allow_tools)
+        spent = {key: spent[key] + usage.get(key, 0) for key in spent}
+        if finish_reason == "stop" and reply["content"].strip():
+            return reply["content"].strip(), spent
+    raise RuntimeError(f"没有得到完整的摘要，结束原因是 {finish_reason}")

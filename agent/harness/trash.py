@@ -8,9 +8,9 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from agent import trace
-from agent.memory import default_memory
-from agent.sessions import default_sessions
-from agent.store import default_store
+from agent.harness.memory import default_memory
+from agent.harness.sessions import default_sessions
+from agent.harness.store import default_store
 
 logger = logging.getLogger(__name__)
 

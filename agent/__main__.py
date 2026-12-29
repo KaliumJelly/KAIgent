@@ -4,8 +4,9 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from agent.loop import Event, run_agent
-from agent.toolbox import open_toolbox
+from agent.harness.runner import run_agent
+from agent.harness.toolbox import open_toolbox
+from agent.runtime.loop import Event
 
 
 def show(event: Event) -> None:

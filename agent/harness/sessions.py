@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent import settings
-from agent.loop import Progress, Run
+from agent.runtime.loop import Progress, Run
 
 TITLE_CHARS = 30
 CLAIM_S = 180  # 整理长期记忆时占用这么久，过了还没完成，就当作中途退出了

@@ -4,8 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import loop
-from agent.toolbox import Toolbox
+from agent import settings
+from agent.harness import prompts, runner
+from agent.harness.toolbox import Toolbox
+from agent.llm import client as llm
 
 
 def call(name, arguments="{}", id="c1"):
@@ -46,14 +48,14 @@ def model(monkeypatch):
                 on_text(reply["content"])
             return reply, "tool_calls" if reply.get("tool_calls") else "stop", {"input": 1, "output": 1}, 0.0
 
-        monkeypatch.setattr(loop, "complete", complete)
+        monkeypatch.setattr(llm, "complete", complete)
         return seen
 
     return install
 
 
 def run(question, lookup=None, history=None):
-    return asyncio.run(loop.run_agent(question, FakeToolbox(lookup), history))
+    return asyncio.run(runner.run_agent(question, FakeToolbox(lookup), history))
 
 
 def test_answers_directly_without_tools(model):
@@ -87,13 +89,13 @@ def test_last_step_answers_without_tools(model, monkeypatch):
     async def lookup():
         return "资料"
 
-    monkeypatch.setattr(loop.settings, "MAX_STEPS", 5)
+    monkeypatch.setattr(settings, "MAX_STEPS", 5)
     seen = model(lambda messages, allow_tools: says("", call("lookup")) if allow_tools else says("只查到这些"))
     result = run("问题", lookup)
     assert (result.answer, result.stop_reason, len(result.steps)) == ("只查到这些", "step_limit", 5)
     assert [allow_tools for _, allow_tools in seen] == [True] * 4 + [False]
-    assert seen[-1][0][-1]["content"] == loop.LIMIT_NOTICES["step_limit"]
-    assert loop.LIMIT_NOTICES["step_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
+    assert seen[-1][0][-1]["content"] == prompts.LIMIT_NOTICES["step_limit"]
+    assert prompts.LIMIT_NOTICES["step_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
 
 
 def test_tools_in_one_turn_run_together(model):
@@ -123,7 +125,7 @@ def test_concurrent_runs_do_not_mix(model):
 
     async def many():
         toolbox = FakeToolbox(lookup)
-        return await asyncio.gather(*(loop.run_agent(f"用户{i}", toolbox) for i in range(50)))
+        return await asyncio.gather(*(runner.run_agent(f"用户{i}", toolbox) for i in range(50)))
 
     started = time.perf_counter()
     results = asyncio.run(many())
@@ -144,7 +146,7 @@ def test_only_the_end_of_the_system_prompt_changes_with_the_date(model):
     seen = model(lambda messages, _: says("好"))
     run("问题")
     system = seen[0][0][0]["content"]
-    assert system.startswith(loop.SYSTEM_PROMPT) and system.rstrip().splitlines()[-1].startswith("今天是 20")
+    assert system.startswith(prompts.SYSTEM_PROMPT) and system.rstrip().splitlines()[-1].startswith("今天是 20")
 
 
 def test_events_and_time_to_the_final_answer(model):
@@ -154,7 +156,7 @@ def test_events_and_time_to_the_final_answer(model):
 
     model(lambda messages, _: says("答案") if messages[-1]["role"] == "tool" else says("我先查一下", call("lookup")))
     events = []
-    result = asyncio.run(loop.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
+    result = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
     assert events == [
         {"type": "text", "text": "我先查一下"},
         {"type": "tool", "name": "lookup", "arguments": "{}"},
@@ -181,9 +183,9 @@ def stream_from(monkeypatch, *chunks):
         return chunks_()
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    monkeypatch.setattr(loop, "_client", lambda: client)
+    monkeypatch.setattr(llm, "_client", lambda: client)
     seen = []
-    return asyncio.run(loop.complete([{"role": "user", "content": "问题"}], [], on_text=seen.append)), seen
+    return asyncio.run(llm.complete([{"role": "user", "content": "问题"}], [], on_text=seen.append)), seen
 
 
 def test_stream_is_put_back_together(monkeypatch):
@@ -212,5 +214,5 @@ def test_stream_is_put_back_together(monkeypatch):
 
 
 def test_broken_stream_is_not_taken_as_an_answer(monkeypatch):
-    with pytest.raises(loop.Broken, match="断开"):
+    with pytest.raises(llm.Broken, match="断开"):
         stream_from(monkeypatch, chunk(content="说到一半"))

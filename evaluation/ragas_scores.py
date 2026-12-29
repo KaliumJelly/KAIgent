@@ -13,7 +13,7 @@ from typing import Any
 
 os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 
-from agent.toolbox import KNOWLEDGE_PREFIX
+from agent.harness.toolbox import KNOWLEDGE_PREFIX
 from evaluation.judge import JUDGE_MODEL, _client, tool_calls
 from evaluation.run import RUNS, load_jsonl, load_questions, run_all
 

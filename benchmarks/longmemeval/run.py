@@ -34,13 +34,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent import chat, loop, settings, tidy
-from agent.compaction import HISTORY_READ, estimate_tokens
-from agent.history import HISTORY_SEARCH, TURN_ID
-from agent.memory import Memory
-from agent.sessions import MAX_ATTEMPTS, Sessions
-from agent.store import Store
-from agent.toolbox import Toolbox
+from agent import settings
+from agent.harness import chat, prompts, runner, tidy
+from agent.harness.compaction import HISTORY_READ, estimate_tokens
+from agent.harness.history import HISTORY_SEARCH, TURN_ID
+from agent.harness.memory import Memory
+from agent.harness.sessions import MAX_ATTEMPTS, Sessions
+from agent.harness.store import Store
+from agent.harness.toolbox import Toolbox
+from agent.llm import client as llm
 from benchmarks.browsecomp_plus import formal
 from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.formal import Cell, Control, Screen, Stopped, clock, pad
@@ -107,13 +109,13 @@ _space: contextvars.ContextVar[Space] = contextvars.ContextVar("space")
 
 def isolate(complete: Any = None) -> None:
     """只在这个进程里，让正式代码使用当前这道题的数据库、记忆和日期，并换成评测用的模型。"""
-    prompt = "".join(line for line in loop.SYSTEM_PROMPT.splitlines(True) if not any(word in line for word in RESEARCH))
-    rule = loop.LANGUAGE_RULE
+    prompt = "".join(line for line in prompts.SYSTEM_PROMPT.splitlines(True) if not any(word in line for word in RESEARCH))
+    rule = prompts.LANGUAGE_RULE
     running.use_gateway(complete)
-    loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE = prompt, rule
+    prompts.SYSTEM_PROMPT, prompts.LANGUAGE_RULE = prompt, rule
     today = SimpleNamespace(date=SimpleNamespace(today=lambda: _space.get().today))
-    loop.datetime = chat.datetime = today
-    loop.default_store = chat.default_store = lambda: _space.get().store
+    prompts.datetime = chat.datetime = today
+    runner.default_store = chat.default_store = lambda: _space.get().store
     chat.default_sessions = tidy.default_sessions = lambda: _space.get().sessions
     chat.default_memory = tidy.default_memory = lambda: _space.get().memory
     settings.MEMORY_TIDY = True
@@ -233,7 +235,7 @@ async def answer(item: dict[str, Any], mode: str, root: Path, memory_root: Path,
     recorder, started = new_recorder(id), time.perf_counter()
     try:
         if mode == "full":
-            reply, reason, _, _ = await loop.complete([{"role": "user", "content": full_prompt(item)}], [])
+            reply, reason, _, _ = await llm.complete([{"role": "user", "content": full_prompt(item)}], [])
             result = {"answer": reply["content"], "stop_reason": "answer" if reason == "stop" else reason, "tools": {}}
         else:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:

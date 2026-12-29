@@ -15,8 +15,9 @@ from typing import Any
 
 os.environ["TRACE_ENABLED"] = "false"  # 评测自己保存完整记录，不需要 Phoenix
 
-from agent.loop import SYSTEM_PROMPT, run_agent
-from agent.toolbox import KNOWLEDGE_PREFIX, Toolbox, open_toolbox
+from agent.harness.prompts import SYSTEM_PROMPT
+from agent.harness.runner import run_agent
+from agent.harness.toolbox import KNOWLEDGE_PREFIX, Toolbox, open_toolbox
 
 HERE = Path(__file__).parent
 RUNS = HERE / "runs"

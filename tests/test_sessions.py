@@ -5,11 +5,11 @@ from datetime import datetime
 
 import pytest
 
-from agent import loop
-from agent.compaction import ARCHIVE_ID, NOTE_HEAD, SUMMARY_HEAD, Compaction
-from agent.loop import Run
-from agent.sessions import TITLE_CHARS, Sessions, last_run
-from agent.store import Store
+from agent.harness import runner
+from agent.harness.compaction import ARCHIVE_ID, NOTE_HEAD, SUMMARY_HEAD, Compaction
+from agent.harness.sessions import TITLE_CHARS, Sessions, last_run
+from agent.harness.store import Store
+from agent.runtime.loop import Run
 from tests.test_loop import FakeToolbox, call, model, says  # noqa: F401  model 是 fixture
 
 
@@ -26,7 +26,7 @@ def ask(path, question, lookup=None, session="会话", **policy):
     turn = sessions.start(session, question, turns[-1] if turns else None)
     policy = Compaction(**{"window": 100_000, **policy})
     run = asyncio.run(
-        loop.run_agent(
+        runner.run_agent(
             question, FakeToolbox(lookup), previous.messages, compaction=policy, store=Store(path), token_scale=previous.token_scale
         )
     )

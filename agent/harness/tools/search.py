@@ -1,4 +1,4 @@
-"""内置搜索工具：博查网页搜索和 Semantic Scholar 论文搜索。只负责请求和整理结果，重试在 executor.py。"""
+"""内置搜索工具：博查网页搜索和 Semantic Scholar 论文搜索。只负责请求和整理结果，重试的次数在 rules.py。"""
 from __future__ import annotations
 
 import asyncio

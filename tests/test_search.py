@@ -5,7 +5,7 @@ import time
 import httpx
 import pytest
 
-from agent import search
+from agent.harness.tools import search
 
 
 @pytest.fixture

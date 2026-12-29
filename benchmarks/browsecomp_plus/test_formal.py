@@ -10,7 +10,8 @@ import httpx
 import pytest
 from openai import APIError, RateLimitError
 
-from agent import loop
+from agent.harness import prompts, runner
+from agent.llm import client as llm
 from benchmarks.browsecomp_plus import formal
 from benchmarks.browsecomp_plus import judge as judging
 from benchmarks.browsecomp_plus import run as running
@@ -39,8 +40,8 @@ def start(monkeypatch, tmp_path):
     monkeypatch.setattr(running, "monitor", running.Monitor())
     monkeypatch.setattr(formal, "RATE_DELAY_S", 0)
     monkeypatch.setattr(formal, "REFRESH_S", 0.01)
-    monkeypatch.setattr(loop, "SYSTEM_PROMPT", "")
-    monkeypatch.setattr(loop, "Compactor", running.RecordedCompactor)
+    monkeypatch.setattr(prompts, "SYSTEM_PROMPT", "")
+    monkeypatch.setattr(runner, "Compactor", running.RecordedCompactor)
     asked, state = Counter(), {"now": 0, "most": 0, "requests": 0}
 
     async def fake_judge(item, response):
@@ -67,7 +68,7 @@ def start(monkeypatch, tmp_path):
             asked[formal._key.get()[0], question] += 1
             return {"role": "assistant", "content": "Exact Answer: 42"}, "stop", usage, 0.0
 
-        monkeypatch.setattr(loop, "complete", running.recorded(complete))
+        monkeypatch.setattr(llm, "complete", running.recorded(complete))
         return asyncio.run(formal.execute(SESSIONS, Server(), tmp_path, "t", budget, concurrency, 100))
 
     run.asked, run.state, run.root = asked, state, tmp_path
@@ -269,12 +270,12 @@ def test_screen_fits_thirty_sessions_in_a_small_terminal():
 
 
 def test_date_stays_the_same_when_a_run_goes_on_another_day(monkeypatch, tmp_path):
-    monkeypatch.setattr(loop, "datetime", loop.datetime)
+    monkeypatch.setattr(prompts, "datetime", prompts.datetime)
     path = tmp_path / "date.txt"
     formal.fix_date(path)
     path.write_text("2020-01-02", encoding="utf-8")
     formal.fix_date(path)
-    assert loop.datetime.date.today().isoformat() == "2020-01-02"
+    assert prompts.datetime.date.today().isoformat() == "2020-01-02"
 
 
 def test_state_can_be_written_and_read_back(tmp_path):

@@ -38,9 +38,9 @@ from typing import Any
 
 from openai import APIError, RateLimitError
 
-from agent import loop
-from agent.knowledge import KnowledgeBase
-from agent.store import Store
+from agent.harness import prompts
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.store import Store
 from benchmarks.browsecomp_plus import judge as judging
 from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.retrieval import INDEX, OFFICIAL_REPO, SERVER_ENV, LargeMessages, TrialStopped, bm25_server
@@ -333,7 +333,7 @@ def fix_date(path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(datetime.date.today().isoformat(), encoding="utf-8")
     day = datetime.date.fromisoformat(path.read_text(encoding="utf-8").strip())
-    loop.datetime = SimpleNamespace(date=SimpleNamespace(today=lambda: day))
+    prompts.datetime = SimpleNamespace(date=SimpleNamespace(today=lambda: day))
 
 
 async def answer_all(

@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from agent import settings
-from agent.page import read_part
+from agent.harness.tools.page import read_part
 
 MAX_BYTES = 10_000_000
 MAX_LISTED = 200

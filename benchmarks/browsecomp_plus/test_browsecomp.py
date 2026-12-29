@@ -8,11 +8,12 @@ import pytest
 import uvicorn
 from mcp.server import MCPServer
 
-from agent import loop
-from agent.compaction import NOTE_HEAD
-from agent.knowledge import KnowledgeBase
-from agent.page import PAGE_CHARS, read_part
-from agent.store import Store
+from agent.harness import prompts, runner
+from agent.harness.compaction import NOTE_HEAD
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.store import Store
+from agent.harness.tools.page import PAGE_CHARS, read_part
+from agent.llm import client as llm
 from benchmarks.browsecomp_plus import judge as judging
 from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.retrieval import OFFICIAL_REPO, LargeMessages, SearchToolbox, TrialStopped
@@ -47,8 +48,8 @@ def model(monkeypatch):
     """按顺序返回准备好的回复；异常会直接抛出。"""
     monkeypatch.setattr(running, "query_template", lambda: "Q: {Question}")
     monkeypatch.setattr(running, "RETRY_DELAY_S", 0)
-    monkeypatch.setattr(loop, "SYSTEM_PROMPT", "")
-    monkeypatch.setattr(loop, "Compactor", running.RecordedCompactor)
+    monkeypatch.setattr(prompts, "SYSTEM_PROMPT", "")
+    monkeypatch.setattr(runner, "Compactor", running.RecordedCompactor)
 
     def install(*replies, cached=90, size=100):
         queue, seen = list(replies), []
@@ -64,7 +65,7 @@ def model(monkeypatch):
                 message["tool_calls"] = calls
             return message, "tool_calls" if calls else "stop", {"input": size, "cached": cached, "output": 10}, 0.0
 
-        monkeypatch.setattr(loop, "complete", running.recorded(complete))
+        monkeypatch.setattr(llm, "complete", running.recorded(complete))
         return seen
 
     return install
@@ -226,13 +227,13 @@ def test_history_is_carried_into_the_next_question(model):
 
 
 def test_length_scale_is_carried_even_when_a_question_is_not_finished(model, monkeypatch):
-    scales, run_agent = [], loop.run_agent
+    scales, run_agent = [], runner.run_agent
 
     async def spy(*args, token_scale, **options):
         scales.append(token_scale)
         return await run_agent(*args, token_scale=token_scale, **options)
 
-    monkeypatch.setattr(loop, "run_agent", spy)
+    monkeypatch.setattr(runner, "run_agent", spy)
     model([call("search", query="k1")], [call("search", query="k2")], "second", size=400)
     solve_session(items("a", "b"), max_requests=2)
     assert scales[0] == 1.0 and scales[1] != 1.0
@@ -267,13 +268,13 @@ def test_multi_turn_uses_the_loop_context_limit_and_names_the_question(model, mo
 
 
 def test_window_is_smaller_only_without_compaction(model, monkeypatch):
-    policies, run_agent = [], loop.run_agent
+    policies, run_agent = [], runner.run_agent
 
     async def spy(*args, compaction, **options):
         policies.append(compaction)
         return await run_agent(*args, compaction=compaction, **options)
 
-    monkeypatch.setattr(loop, "run_agent", spy)
+    monkeypatch.setattr(runner, "run_agent", spy)
     model("done")
     for strategy in ("none", "aggressive"):
         assert solve(strategy)[1] is None

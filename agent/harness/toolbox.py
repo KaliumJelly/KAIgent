@@ -5,12 +5,12 @@ import logging
 from typing import Any
 
 from agent import settings
-from agent.files import file_read, file_write
-from agent.github import github_read, github_search
-from agent.knowledge import KnowledgeBase
-from agent.page import web_open
-from agent.paper import paper_read
-from agent.search import paper_search, web_search
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.tools.files import file_read, file_write
+from agent.harness.tools.github import github_read, github_search
+from agent.harness.tools.page import web_open
+from agent.harness.tools.paper import paper_read
+from agent.harness.tools.search import paper_search, web_search
 
 logger = logging.getLogger(__name__)
 

@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from agent import page, paper
+from agent.harness.tools import page, paper
 
 
 def pdf(*pages):

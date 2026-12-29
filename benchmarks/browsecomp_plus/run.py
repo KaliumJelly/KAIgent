@@ -25,10 +25,13 @@ from typing import Any
 
 os.environ["TRACE_ENABLED"] = "false"  # 自己保存完整记录，不需要 Phoenix
 
-from agent import loop, settings
-from agent.compaction import HISTORY_READ, SUMMARY_PROMPT, Compaction, Compactor
-from agent.knowledge import KnowledgeBase
-from agent.store import Store
+from agent import settings
+from agent.harness import prompts, runner
+from agent.harness.compaction import HISTORY_READ, SUMMARY_PROMPT, Compaction, Compactor
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.store import Store
+from agent.llm import client as llm
+from agent.runtime import loop
 from benchmarks.browsecomp_plus.retrieval import (
     DATASETS, HERE, MAX_SAME_SEARCH, OFFICIAL_REPO, LargeMessages, SearchToolbox, TrialStopped, bm25_server,
 )  # fmt: skip
@@ -72,7 +75,7 @@ class LowCache(TrialStopped):
 class RequestLimit(RuntimeError):
     """这道题用完了请求次数。只结束这一题，其他题照常继续。messages 是到这时为止的对话。"""
 
-    def __init__(self, messages: list[loop.Message]):
+    def __init__(self, messages: list[llm.Message]):
         super().__init__("用完了请求次数")
         self.messages = messages
 
@@ -146,7 +149,7 @@ def recorded(complete: Any) -> Any:
         summary = messages[-1]["role"] == "user" and messages[-1]["content"].startswith(SUMMARY_START)
         if not summary and recorder.used_up:
             # 第一条是系统提示词。上一批工具结果都已经在里面，所以每个工具调用都有对应的结果。
-            notices = loop.LIMIT_NOTICES.values()
+            notices = prompts.LIMIT_NOTICES.values()
             raise RequestLimit([message for message in messages[1:] if message["content"] not in notices])
         for attempt in itertools.count(1):
             await monitor.before(recorder)
@@ -188,9 +191,9 @@ def use_gateway(complete: Any = None) -> None:
     """
     os.environ["MAGPIE_KEY"] = GATEWAY_KEY
     settings.MODEL, settings.MODEL_BASE_URL, settings.MODEL_KEY = MODEL, GATEWAY, "MAGPIE_KEY"
-    loop.SYSTEM_PROMPT = loop.LANGUAGE_RULE = ""
-    loop.complete = recorded(complete or loop.complete)
-    loop.Compactor = RecordedCompactor
+    prompts.SYSTEM_PROMPT = prompts.LANGUAGE_RULE = ""
+    llm.complete = recorded(complete or llm.complete)
+    runner.Compactor = RecordedCompactor
 
 
 @cache
@@ -217,7 +220,7 @@ async def answer(
     store: Store,
     max_requests: int = MAX_REQUESTS,
     max_context: int | None = MAX_CONTEXT,
-    history: list[loop.Message] | None = None,
+    history: list[llm.Message] | None = None,
     token_scale: float = 1.0,
 ) -> tuple[dict[str, Any], dict[str, Any], Exception | None]:
     """回答一道题，返回完整记录、带到下一题的内容（历史和长度的校准比例）和错误。
@@ -232,7 +235,7 @@ async def answer(
         prompt = query_template().format(Question=item["query"])
         window = min(POLICY["window"], NONE_WINDOW) if strategy == "none" else POLICY["window"]
         policy = Compaction(strategy=strategy, **{**POLICY, "window": window})
-        run = await loop.run_agent(prompt, toolbox, history, compaction=policy, store=store, token_scale=token_scale)
+        run = await runner.run_agent(prompt, toolbox, history, compaction=policy, store=store, token_scale=token_scale)
         messages = run.messages
     except RequestLimit as exc:
         stopped = "max_requests"

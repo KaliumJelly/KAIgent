@@ -4,8 +4,9 @@ import os
 
 import pytest
 
-from agent import files, settings
-from agent.files import file_read, file_write, target
+from agent import settings
+from agent.harness.tools import files
+from agent.harness.tools.files import file_read, file_write, target
 
 
 @pytest.fixture

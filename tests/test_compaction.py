@@ -4,10 +4,11 @@ import sqlite3
 
 import pytest
 
-from agent import loop
-from agent.compaction import ARCHIVE_ID, NOTE_HEAD, SUMMARY_HEAD, Compaction, Compactor, _message_tokens, estimate_tokens
-from agent.page import PAGE_CHARS
-from agent.store import Store
+from agent.harness import prompts, runner
+from agent.harness.compaction import ARCHIVE_ID, HISTORY_READ, NOTE_HEAD, SUMMARY_HEAD, Compaction, Compactor, _message_tokens, estimate_tokens
+from agent.harness.store import Store
+from agent.harness.tools.page import PAGE_CHARS
+from agent.llm import client as llm
 from tests.test_loop import FakeToolbox, call, model, says  # noqa: F401  model 是 fixture
 
 
@@ -460,7 +461,7 @@ def test_forced_compaction_ignores_thresholds_and_does_nothing_twice():
 
 def run(question, lookup, history=None, **policy):
     return asyncio.run(
-        loop.run_agent(question, FakeToolbox(lookup), history, compaction=Compaction(**{"window": 100_000, **policy}))
+        runner.run_agent(question, FakeToolbox(lookup), history, compaction=Compaction(**{"window": 100_000, **policy}))
     )
 
 
@@ -505,8 +506,8 @@ def test_context_limit_makes_the_agent_answer(model):  # noqa: F811
     result = run("问题", lookup, strategy="none", window=2200)
     assert (result.answer, result.stop_reason, len(result.steps)) == ("根据已有资料回答", "context_limit", 2)
     assert not seen[-1][1]
-    assert seen[-1][0][-1]["content"] == loop.LIMIT_NOTICES["context_limit"]
-    assert loop.LIMIT_NOTICES["context_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
+    assert seen[-1][0][-1]["content"] == prompts.LIMIT_NOTICES["context_limit"]
+    assert prompts.LIMIT_NOTICES["context_limit"] not in [m["content"] for m in result.messages]  # 不带进下一个问题
 
 
 def test_compact_command(model):  # noqa: F811
@@ -528,3 +529,18 @@ def test_compact_command_reports_a_failed_summary(model):  # noqa: F811
     model(fail)
     result = run("/compact", None, chat(5))
     assert "没有写成摘要" in result.answer and result.messages == chat(5)
+
+
+def test_summary_requests_offer_the_same_tools_as_normal_ones(monkeypatch):
+    """系统提示词和工具说明都和平时一样，写摘要时才能用上前面的缓存。"""
+    requests = []
+
+    async def complete(messages, schemas, allow_tools, on_text=lambda text: None):
+        requests.append((messages[0], [schema["function"]["name"] for schema in schemas]))
+        return says("好"), "stop", {"input": 1, "output": 1}, 0.0
+
+    monkeypatch.setattr(llm, "complete", complete)
+    history = [message for number in range(6) for message in (asked(f"第{number}问", ""), says("答"))]
+    run("新的问题", None, history)
+    assert run("/compact", None, history).stop_reason == "compact"
+    assert len(requests) == 2 and requests[0] == requests[1] and HISTORY_READ in requests[0][1]

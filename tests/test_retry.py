@@ -6,7 +6,9 @@ import httpx
 import openai
 import pytest
 
-from agent import chat, loop, settings
+from agent import settings
+from agent.harness import chat, runner
+from agent.llm import client as llm
 from tests.test_loop import FakeToolbox, call, chunk, says, tool_part
 from tests.test_resume import Killed, World
 
@@ -45,14 +47,14 @@ def server(monkeypatch):
 
             return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
-        monkeypatch.setattr(loop, "_client", client)
+        monkeypatch.setattr(llm, "_client", client)
         return requests
 
     return install
 
 
 def ask(events=None):
-    return asyncio.run(loop.run_agent("问题", FakeToolbox(None), on_event=(events if events is not None else []).append))
+    return asyncio.run(runner.run_agent("问题", FakeToolbox(None), on_event=(events if events is not None else []).append))
 
 
 def test_failed_requests_are_retried(server):
@@ -102,7 +104,7 @@ def test_half_a_tool_call_is_made_again(server):
         [chunk(content="好"), chunk("stop"), USAGE],
     )
     events = []
-    run = asyncio.run(loop.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
+    run = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
     assert run.answer == "好" and looked == [1]
     assert [event["type"] for event in events] == ["tool", "text"]  # 还没有显示正文，不用通知页面
 
@@ -110,7 +112,7 @@ def test_half_a_tool_call_is_made_again(server):
 def test_finished_tools_are_kept_when_the_answer_breaks(tmp_path, monkeypatch, server):
     """资料查完、回答写到一半时放弃，点继续后只重写回答，不重查资料。"""
     world = World(tmp_path, monkeypatch)
-    monkeypatch.setattr(loop, "complete", REAL_COMPLETE)
+    monkeypatch.setattr(llm, "complete", REAL_COMPLETE)
     monkeypatch.setattr(settings, "MODEL_RETRY_DELAYS_S", ())
     server(
         [chunk(tool_calls=[tool_part(0, "a", "lookup", '{"key": "甲"}')]), chunk("tool_calls"), USAGE],
@@ -124,4 +126,4 @@ def test_finished_tools_are_kept_when_the_answer_breaks(tmp_path, monkeypatch, s
         world.resume()
 
 
-REAL_COMPLETE = loop.complete
+REAL_COMPLETE = llm.complete

@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from mcp import StdioServerParameters
 
-from agent.knowledge import KnowledgeBase
-from agent.toolbox import BUILTIN_SCHEMAS, Toolbox
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.toolbox import BUILTIN_SCHEMAS, Toolbox
 from tests.fake_kaistudy import server
 
 FAKE_SERVER = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).with_name("fake_kaistudy.py"))])

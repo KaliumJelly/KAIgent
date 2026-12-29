@@ -5,9 +5,9 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from agent.memory import KINDS, default_memory
-from agent.sessions import default_sessions
-from agent.trash import KEEP_DAYS, days_left, purge_session
+from agent.harness.memory import KINDS, default_memory
+from agent.harness.sessions import default_sessions
+from agent.harness.trash import KEEP_DAYS, days_left, purge_session
 
 
 def show() -> None:
