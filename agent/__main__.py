@@ -6,22 +6,22 @@ import sys
 
 from agent.harness.runner import run_agent
 from agent.harness.toolbox import open_toolbox
-from agent.runtime.loop import Event
+from agent.runtime.control import Control, Event
 
 
 def show(event: Event) -> None:
-    if event["type"] == "tool":
+    if event["type"] == "tool_start":
         print(f"\n[{event['name']}] {event['arguments']}", flush=True)
     elif event["type"] == "restart":
         print("\n[连接断开，重新生成]", flush=True)
-    else:
+    elif event["type"] == "text":
         print(event["text"], end="", flush=True)
 
 
 async def main(question: str) -> None:
     toolbox = open_toolbox()
     try:
-        run = await run_agent(question, toolbox, on_event=show)
+        run = await run_agent(question, toolbox, control=Control(show))
     finally:
         await toolbox.close()
     failed = sum(not call["ok"] for step in run.steps for call in step["tool_calls"])

@@ -10,6 +10,7 @@ from agent import settings
 from agent.harness import chat, runner
 from agent.llm import openai_chat
 from agent.llm import client as llm
+from agent.runtime.control import Control
 from tests.test_loop import FakeToolbox, call, chunk, says, tool_part
 from tests.test_resume import Killed, World
 
@@ -55,7 +56,7 @@ def server(monkeypatch):
 
 
 def ask(events=None):
-    return asyncio.run(runner.run_agent("问题", FakeToolbox(None), on_event=(events if events is not None else []).append))
+    return asyncio.run(runner.run_agent("问题", FakeToolbox(None), control=Control((events if events is not None else []).append)))
 
 
 def test_failed_requests_are_retried(server):
@@ -83,12 +84,9 @@ def test_half_an_answer_is_written_again(server, ending):
     events = []
     run = ask(events)
     assert run.answer == "完整的回答" and requests[0] == requests[1]
-    assert events == [
-        {"type": "text", "text": "写到一"},
-        {"type": "restart"},
-        {"type": "text", "text": "完整的"},
-        {"type": "text", "text": "回答"},
-    ]
+    assert [(event["type"], event.get("text")) for event in events[1:-1]] == [
+        ("text", "写到一"), ("restart", None), ("text", "完整的"), ("text", "回答"),
+    ]  # fmt: skip
     assert run.messages == [{"role": "user", "content": "问题"}, {"role": "assistant", "content": "完整的回答"}]  # 半段不留在历史里
 
 
@@ -105,9 +103,9 @@ def test_half_a_tool_call_is_made_again(server):
         [chunk(content="好"), chunk("stop"), USAGE],
     )
     events = []
-    run = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
+    run = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), control=Control(events.append)))
     assert run.answer == "好" and looked == [1]
-    assert [event["type"] for event in events] == ["tool", "text"]  # 还没有显示正文，不用通知页面
+    assert [event["type"] for event in events] == ["run_start", "tool_start", "tool_end", "text", "run_end"]  # 还没有显示正文，不用通知页面
 
 
 def test_finished_tools_are_kept_when_the_answer_breaks(tmp_path, monkeypatch, server):

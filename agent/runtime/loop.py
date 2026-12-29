@@ -13,14 +13,10 @@ from typing import Any, Protocol
 from agent import settings
 from agent.llm import models
 from agent.llm.client import ask
-from agent.llm.types import Message, StreamEvent, TextDelta
+from agent.llm.types import Message, StreamEvent, TextDelta, ThinkingDelta
+from agent.runtime.control import Control, NeedsApproval
 from agent.runtime.executor import Rule, execute, review, run_in_order
 from agent.trace import span
-
-# 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具，
-# {"type": "restart"} 是回复写到一半断了，要重新生成，这次回复已经显示的正文作废。
-# 正文后面又出现 tool，说明那段正文只是过程说明，不是最终答案。
-Event = dict[str, Any]
 
 
 class Context(Protocol):
@@ -85,10 +81,6 @@ class Progress:
     finished: dict[int, dict[str, Any]] = field(default_factory=dict)  # 最后一步里已经有结果的工具调用：第几个和结果
 
 
-class NeedsApproval(Exception):
-    """有写入要等用户同意，先停在这里。用户决定后用 resume 接着跑。"""
-
-
 class Saver(Protocol):
     """边跑边存。每次请求模型之前、每次模型回复之后调用 save，每个工具返回后马上调用 save_tool。"""
 
@@ -104,7 +96,7 @@ async def run_loop(
     call_tool: Callable[[str, dict[str, Any]], Any],
     rules: Mapping[str, Rule],
     notices: Mapping[str, str],
-    on_event: Callable[[Event], None] = lambda event: None,
+    control: Control,
     saver: Saver | None = None,
     resume: Progress | None = None,
     permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
@@ -112,7 +104,8 @@ async def run_loop(
     thinking: str = models.DEFAULT,
 ) -> Run:
     """回答一个问题，它已经放进 context。填了 resume 就从停下的地方接着跑。
-    call_tool 执行一个工具；rules 说明每个工具怎么执行；notices 是到上限时给模型的提示。
+    call_tool 执行一个工具；rules 说明每个工具怎么执行；notices 是到上限时给模型的提示，以及插话前面的说明（steer）。
+    control 收发事件和插话，见 control.py。
     permit 说明第几步的第几个工具能不能执行；要等用户决定时抛出 NeedsApproval。
     started 是开始计时的时刻，不填就从现在算起；thinking 是思考等级，见 llm/models.py。"""
     started = time.perf_counter() if started is None else started
@@ -120,44 +113,57 @@ async def run_loop(
     run = Run(tools=[schema["function"]["name"] for schema in schemas], messages=messages)
     if resume:
         run.steps = [*resume.run.steps]
+        delivered = _unrecorded(messages[context.question + 1 :], run.steps, notices["steer"])
+    else:
+        delivered = []  # 已经交给模型、还没记进步骤的插话
 
     def save(compacted: dict[str, Any] | None = None) -> None:
         run.elapsed_s = round(time.perf_counter() - started, 2)
         run.token_scale = context.scale
         if saver:
             saver.save(Progress(run, context.question, context.open_from, compacted))
+        control.written()
 
     def on_stream(event: StreamEvent) -> None:
+        if isinstance(event, ThinkingDelta):
+            control.writing(thinking=event.text)
+            control.emit("thinking", text=event.text)
         if not isinstance(event, TextDelta):
             return
         if run.first_text_s is None:
             run.first_text_s = round(time.perf_counter() - started, 2)
-        on_event({"type": "text", "text": event.text})
+        control.writing(event.text)
+        control.emit("text", text=event.text)
 
     def on_restart() -> None:
         run.first_text_s = None
-        on_event({"type": "restart"})
+        control.written()
+        control.emit("restart")
 
     async def run_tools(calls: list[dict[str, Any]], finished: dict[int, dict[str, Any]]) -> None:
-        step = len(run.steps) - 1
+        step, asking = len(run.steps) - 1, []
 
         async def one(index: int, function: dict[str, str]) -> dict[str, Any] | None:
             if index in finished:
                 return finished[index]
             permission, done = review(function, partial(permit, step, index), rules)
             if permission == "ask":
+                asking.append({"step": step, "number": index, **function})
                 return None
+            control.emit("tool_start", step=step, number=index, **function)
             if done is None:
-                on_event({"type": "tool", **function})
                 done = await execute(function, call_tool, rules)
             if permission:
                 done["permission"] = permission
             if saver:
                 saver.save_tool(step, index, done)
+            shown = {key: done[key] for key in ("name", "ok", "elapsed_s", "result")}
+            control.emit("tool_end", step=step, number=index, **shown)
             return done
 
         results = await run_in_order([call["function"] for call in calls], one, rules)
         if None in results:
+            control.emit("approval", calls=asking)
             raise NeedsApproval("有写入要等用户同意")
         run.steps[step]["tool_calls"] = results
         context.add(
@@ -173,6 +179,15 @@ async def run_loop(
             if calls := messages[-1].get("tool_calls"):
                 await run_tools(calls, finished)
                 finished = {}
+            # 放在工具结果后面，前面的内容不变，缓存仍然有效。先存好再请求模型，断了也不会丢。
+            if texts := control.take():
+                for text in texts:
+                    control.on_steer(text)
+                    context.add({"role": "user", "content": notices["steer"] + text})
+                delivered += texts
+                save(compacted)
+                for text in texts:
+                    control.emit("steer", text=text)
             if done := await context.compact():
                 compacted = done
                 save(compacted)
@@ -197,11 +212,17 @@ async def run_loop(
                 "text": reply["content"],
                 "tool_calls": [],
             }
+            if delivered:
+                step["steer"] = delivered
             run.steps.append(step)
-            compacted = None
+            compacted, delivered = None, []
 
+            if not limit and not reply.get("tool_calls") and control.steers:
+                continue  # 正要结束时来了插话，接着跑。这一步和插话一起存
             if limit or not reply.get("tool_calls"):
-                run.answer = reply["content"]
+                control.close()
+                # 中途已经答过一次、又被插话接着问的，前面的回答也留着
+                run.answer = "\n\n".join(one["text"] for one in run.steps if not one["tool_calls"] and one["text"])
                 run.stop_reason = limit or ("answer" if finish_reason == "stop" else finish_reason)
                 break
             save()
@@ -210,3 +231,17 @@ async def run_loop(
     run.elapsed_s = round(time.perf_counter() - started, 2)
     run.token_scale = context.scale
     return run
+
+
+def _unrecorded(messages: list[Message], steps: list[dict[str, Any]], head: str) -> list[str]:
+    """接着跑时，找出已经交给模型、但还没等到回复的插话。"""
+    recorded = [text for step in steps for text in step.get("steer", [])]
+    found = []
+    for message in messages:
+        if message["role"] == "user" and message["content"].startswith(head):
+            text = message["content"].removeprefix(head)
+            if text in recorded:
+                recorded.remove(text)
+            else:
+                found.append(text)
+    return found

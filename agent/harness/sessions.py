@@ -120,7 +120,7 @@ class Sessions:
         with self._db:  # 加上搜索以前就有的会话
             missing = "SELECT * FROM turns WHERE answer IS NOT NULL AND id NOT IN (SELECT rowid FROM turn_words)"
             for row in self._db.execute(missing).fetchall():
-                self._index(row["id"], row["question"], row["answer"])
+                self._index(row["id"], _asked(row), row["answer"])
 
     def recent(self, limit: int = 50) -> list[tuple[str, str]]:
         """最近聊过的会话：编号和标题。"""
@@ -211,8 +211,8 @@ class Sessions:
             )
             for table in PROGRESS_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE turn_id = ?", (turn_id,))
-            for (question,) in self._db.execute("SELECT question FROM turns WHERE id = ?", (turn_id,)).fetchall():
-                self._index(turn_id, question, run.answer)
+            for row in self._db.execute("SELECT question, steps FROM turns WHERE id = ?", (turn_id,)).fetchall():
+                self._index(turn_id, _asked(row), run.answer)
 
     def save_progress(self, turn_id: int, progress: Progress) -> None:
         """存下跑到哪里。步骤写好后不再变，所以只加新的。"""
@@ -438,8 +438,17 @@ def _spaced(text: str) -> str:
     return re.sub(r"[\u4e00-\u9fff]+", cut, text.lower())
 
 
+def _asked(row: sqlite3.Row) -> str:
+    """问题，加上回答过程中的插话。"""
+    steps = row["steps"] or ""
+    if '"steer": [' not in steps:  # 大多数都没有，不用解析全部步骤
+        return row["question"]
+    steers = [text for step in json.loads(steps) for text in step.get("steer", [])]
+    return "\n".join([row["question"], *(f"（中途补充）{text}" for text in steers)])
+
+
 def _past(row: sqlite3.Row, title: str) -> Past:
-    return Past(row["id"], row["session_id"], _local_date(row["created_at"]), title, row["question"], row["answer"])
+    return Past(row["id"], row["session_id"], _local_date(row["created_at"]), title, _asked(row), row["answer"])
 
 
 def _local_date(created_at: str) -> str:

@@ -20,7 +20,8 @@ from agent.harness.tidy import tidy_later, tidy_on_start
 from agent.harness.toolbox import Toolbox, open_toolbox
 from agent.harness.tools import files
 from agent.llm import models
-from agent.runtime.loop import Event, NeedsApproval, Run
+from agent.runtime.control import Control, Event, NeedsApproval
+from agent.runtime.loop import Run
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
 
@@ -54,9 +55,9 @@ def ask(session_id: str, question: str | None) -> None:
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
     if question:
-        running = chat(session_id, question, toolbox, events.put, attended=True)
+        running = chat(session_id, question, toolbox, Control(events.put), attended=True)
     else:
-        running = resume(session_id, toolbox, events.put, attended=True)
+        running = resume(session_id, toolbox, Control(events.put), attended=True)
     future = asyncio.run_coroutine_threadsafe(running, loop)
     future.add_done_callback(lambda _: events.put(None))
 
@@ -69,12 +70,12 @@ def ask(session_id: str, question: str | None) -> None:
             while (event := next_event(events)) is not None:
                 if event["type"] == "waiting":
                     pass
-                elif event["type"] == "tool":
+                elif event["type"] == "tool_start":
                     status.markdown(f"**{event['name']}** `{event['arguments']}`")
                     text = ""
                 elif event["type"] == "restart":
                     text = ""
-                else:
+                elif event["type"] == "text":
                     text += event["text"]
                 body.markdown(text)
         finally:
@@ -106,6 +107,8 @@ MODES = {permission.MANUAL: "Manual", permission.AUTO: "Auto"}
 
 
 def show(turn_id: int, run: Run) -> None:
+    for text in [text for step in run.steps for text in step.get("steer", [])]:
+        st.caption(f"中途补充：{text}")
     st.markdown(run.answer)
     calls = [(number, call) for number, step in enumerate(run.steps, 1) for call in step["tool_calls"]]
     with st.expander(f"{run.elapsed_s}s，{len(run.steps)} 轮，{len(calls)} 次工具调用，结束原因：{run.stop_reason}"):
