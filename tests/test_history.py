@@ -4,11 +4,11 @@ import sqlite3
 
 import pytest
 
-from agent import chat
-from agent.history import EXCERPT_CHARS, MAX_SEARCHES, SHOWN, HistoryTools
-from agent.loop import Run
-from agent.page import PAGE_CHARS
-from agent.sessions import Sessions
+from agent.harness import chat
+from agent.harness.history import EXCERPT_CHARS, MAX_SEARCHES, SHOWN, HistoryTools
+from agent.harness.sessions import Sessions
+from agent.harness.tools.page import PAGE_CHARS
+from agent.runtime.loop import Run
 from tests.test_loop import FakeToolbox, call, model, says  # noqa: F401  model 是 fixture
 
 

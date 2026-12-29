@@ -11,14 +11,16 @@ from functools import partial
 from typing import Any
 
 from agent import trace
-from agent.history import HISTORY_SEARCH, HistoryTools
-from agent.loop import COMPACT_COMMAND, Event, Message, Progress, Run, run_agent
-from agent.memory import MemoryTools, default_memory
-from agent.permission import Permission
-from agent.sessions import ALIVE_S, Sessions, Turn, default_sessions, last_run
-from agent.store import default_store
-from agent.tidy import settled
-from agent.toolbox import Toolbox
+from agent.harness.history import HISTORY_SEARCH, HistoryTools
+from agent.harness.memory import MemoryTools, default_memory
+from agent.harness.permission import Permission
+from agent.harness.runner import COMPACT_COMMAND, run_agent
+from agent.harness.sessions import ALIVE_S, Sessions, Turn, default_sessions, last_run
+from agent.harness.store import default_store
+from agent.harness.tidy import settled
+from agent.harness.toolbox import Toolbox
+from agent.llm.client import Message
+from agent.runtime.loop import Event, Progress, Run
 
 logger = logging.getLogger(__name__)
 

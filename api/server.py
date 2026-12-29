@@ -20,11 +20,12 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from agent import settings, trash
-from agent.chat import SessionDeleted, chat
-from agent.loop import Event
-from agent.tidy import tidy_later, tidy_on_start
-from agent.toolbox import open_toolbox
+from agent import settings
+from agent.harness import trash
+from agent.harness.chat import SessionDeleted, chat
+from agent.harness.tidy import tidy_later, tidy_on_start
+from agent.harness.toolbox import open_toolbox
+from agent.runtime.loop import Event
 
 logger = logging.getLogger("kaigent.api")
 

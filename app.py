@@ -11,13 +11,15 @@ import uuid
 import streamlit as st
 
 import manage
-from agent import files, permission, settings, trash
-from agent.chat import chat, resume
-from agent.loop import Event, NeedsApproval, Run
-from agent.memory import default_memory
-from agent.sessions import Turn, default_sessions
-from agent.tidy import tidy_later, tidy_on_start
-from agent.toolbox import Toolbox, open_toolbox
+from agent import settings
+from agent.harness import permission, trash
+from agent.harness.chat import chat, resume
+from agent.harness.memory import default_memory
+from agent.harness.sessions import Turn, default_sessions
+from agent.harness.tidy import tidy_later, tidy_on_start
+from agent.harness.toolbox import Toolbox, open_toolbox
+from agent.harness.tools import files
+from agent.runtime.loop import Event, NeedsApproval, Run
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
 

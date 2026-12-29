@@ -4,9 +4,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from agent.compaction import HISTORY_READ
-from agent.page import read_part
-from agent.sessions import Sessions, words
+from agent.harness.compaction import HISTORY_READ
+from agent.harness.sessions import Sessions, words
+from agent.harness.tools.page import read_part
 
 HISTORY_SEARCH = "history_search"
 SHOWN = 10

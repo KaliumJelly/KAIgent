@@ -6,10 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from agent import chat
-from agent.loop import Run
-from agent.sessions import Sessions
-from agent.toolbox import Toolbox
+from agent.harness import chat
+from agent.harness.sessions import Sessions
+from agent.harness.toolbox import Toolbox
+from agent.runtime.loop import Run
 from api import server
 
 

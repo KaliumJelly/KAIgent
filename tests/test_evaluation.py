@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from agent import loop
-from agent.toolbox import BUILTIN_SCHEMAS, Toolbox, _schema
+from agent.harness.toolbox import BUILTIN_SCHEMAS, Toolbox, _schema
+from agent.llm import client as llm
 from evaluation import judge as judging
 from evaluation.ragas_scores import score
 from evaluation.report import degraded, report, tools_right, wilson
@@ -68,7 +68,7 @@ def test_multi_turn_keeps_history(monkeypatch):
         users = sum(message["role"] == "user" for message in messages)
         return {"role": "assistant", "content": f"第{users}轮"}, "stop", {"input": 1, "output": 1}, 0.0
 
-    monkeypatch.setattr(loop, "complete", complete)
+    monkeypatch.setattr(llm, "complete", complete)
     item = {"id": "c", "group": "multi_turn", "turns": ["一", "二"]}
     assert asyncio.run(answer(item, StubToolbox(), asyncio.Semaphore(1)))["answers"] == ["第1轮", "第2轮"]
 

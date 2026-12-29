@@ -5,8 +5,11 @@ import json
 import httpx
 import pytest
 
-from agent import executor, search, settings
-from agent.executor import RULES, Rule, execute, run_in_order
+from agent import settings
+from agent.harness.rules import RULES
+from agent.harness.tools import search
+from agent.runtime import executor
+from agent.runtime.executor import Rule, execute, run_in_order
 
 
 def function(name, **arguments):
@@ -31,7 +34,7 @@ def timeline(*functions):
         events.append(f"-{index}")
         return index
 
-    assert asyncio.run(run_in_order(functions, run)) == list(range(len(functions)))
+    assert asyncio.run(run_in_order(functions, run, RULES)) == list(range(len(functions)))
     return events
 
 
@@ -73,7 +76,7 @@ def test_stopping_stops_everything_in_line():
         await asyncio.sleep(5)
 
     async def stop():
-        task = asyncio.create_task(run_in_order([write("user.md")] * 2, run))
+        task = asyncio.create_task(run_in_order([write("user.md")] * 2, run, RULES))
         await asyncio.sleep(0.01)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -94,7 +97,7 @@ def attempt(name, *outcomes):
             raise outcome
         return outcome
 
-    return asyncio.run(execute(function(name), call)), len(calls)
+    return asyncio.run(execute(function(name), call, RULES)), len(calls)
 
 
 def status(code):
@@ -133,7 +136,7 @@ def test_slow_tools_are_stopped(monkeypatch):
     async def call(name, arguments):
         await asyncio.sleep(5)
 
-    done = asyncio.run(execute(function("web_open"), call))
+    done = asyncio.run(execute(function("web_open"), call, RULES))
     assert not done["ok"] and "超过 0.05 秒没有完成" in done["result"] and done["elapsed_s"] < 1
 
 
@@ -147,12 +150,13 @@ def test_paper_search_waits_in_line_before_every_retry(monkeypatch):
     monkeypatch.setattr(search, "_http", lambda: client)
     monkeypatch.setattr(search, "_wait_for_paper_slot", wait)
     monkeypatch.setitem(RULES, "paper_search", Rule(retry_delays_s=(0,)))
-    done = asyncio.run(execute(function("paper_search", query="dpo"), lambda name, arguments: search.paper_search(**arguments)))
+    call = lambda name, arguments: search.paper_search(**arguments)  # noqa: E731
+    done = asyncio.run(execute(function("paper_search", query="dpo"), call, RULES))
     assert done["ok"] and "DPO" in done["result"] and len(waits) == 2
 
 
 def test_every_rule_belongs_to_a_real_tool():
-    from agent import memory, toolbox
+    from agent.harness import memory, toolbox
 
     names = {schema["function"]["name"] for schema in (*toolbox.BUILTIN_SCHEMAS, *memory.SCHEMAS)}
-    assert set(executor.RULES) <= names
+    assert set(RULES) <= names

@@ -9,11 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from agent import chat, loop, sessions as sessions_module
-from agent.compaction import NOTE_HEAD, Compaction
-from agent.memory import Memory
-from agent.sessions import Sessions
-from agent.store import Store
+from agent import settings
+from agent.harness import chat, prompts, runner, sessions as sessions_module
+from agent.harness.compaction import NOTE_HEAD, Compaction
+from agent.harness.memory import Memory
+from agent.harness.sessions import Sessions
+from agent.harness.store import Store
+from agent.llm import client as llm
 from tests.test_loop import FakeToolbox, call, says
 
 QUOTE = "记住我喜欢简短的回答"
@@ -33,8 +35,8 @@ class World:
         self.asked, self.looked, self.events = [], [], []
         self.respond = plan
         policy = Compaction(window=20_000, trigger=0.5, keep_steps=1)
-        monkeypatch.setattr(chat, "run_agent", functools.partial(loop.run_agent, compaction=policy))
-        monkeypatch.setattr(loop, "complete", self.complete)
+        monkeypatch.setattr(chat, "run_agent", functools.partial(runner.run_agent, compaction=policy))
+        monkeypatch.setattr(llm, "complete", self.complete)
         self.restart()
 
     def restart(self):
@@ -174,15 +176,15 @@ def test_stopping_keeps_what_was_found(world):
 
 def test_steps_add_up_across_resumes(world, monkeypatch):
     """一共最多四步：中断前走了两步，续跑只剩两步，断线重试的不算。"""
-    monkeypatch.setattr(loop.settings, "MAX_STEPS", 4)
-    monkeypatch.setattr(loop.settings, "MODEL_RETRY_DELAYS_S", (0, 0, 0))
+    monkeypatch.setattr(settings, "MAX_STEPS", 4)
+    monkeypatch.setattr(settings, "MODEL_RETRY_DELAYS_S", (0, 0, 0))
     failures = []
 
     def respond(messages):
         if len(world.asked) in (2, 3):
             failures.append(1)
-            raise loop.Broken
-        return says("只查到这些") if messages[-1]["content"] == loop.LIMIT_NOTICES["step_limit"] else plan(messages)
+            raise llm.Broken
+        return says("只查到这些") if messages[-1]["content"] == prompts.LIMIT_NOTICES["step_limit"] else plan(messages)
 
     async def lookup(key, size=10):
         if key == "丙" and "丙" not in world.looked:

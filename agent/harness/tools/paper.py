@@ -8,7 +8,7 @@ from collections import OrderedDict
 
 import pypdfium2
 
-from agent.page import download, read_part
+from agent.harness.tools.page import download, read_part
 
 MAX_BYTES = 50_000_000
 KEPT = 8  # 记住最近几篇，往后读时不用重新下载

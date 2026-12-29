@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 
-from agent.page import download, read_part
+from agent.harness.tools.page import download, read_part
 
 API = "https://api.github.com"
 MAX_BYTES = 5_000_000

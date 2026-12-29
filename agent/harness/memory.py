@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agent import settings
-from agent.compaction import estimate_tokens
+from agent.harness.compaction import estimate_tokens
 
 
 @dataclass(frozen=True)

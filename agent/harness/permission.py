@@ -8,8 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from agent.executor import waiting
-from agent.sessions import Sessions
+from agent.harness.rules import RULES
+from agent.harness.sessions import Sessions
+from agent.runtime.executor import waiting
 
 MANUAL, AUTO = "manual", "auto"
 DENY, ONCE, ALWAYS = "deny", "once", "always"
@@ -52,7 +53,7 @@ def requests(sessions: Sessions, session_id: str, turn_id: int) -> list[Request]
     step = len(progress.run.steps) - 1 if progress else 0
     return [
         Request(step, number, functions[number]["name"], functions[number]["arguments"])
-        for number in waiting(functions, progress.finished if progress else {})
+        for number in waiting(functions, progress.finished if progress else {}, RULES)
         if permit(step, number, functions[number]["name"]) == ASK
     ]
 

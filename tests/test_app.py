@@ -7,7 +7,9 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from agent import loop, memory, sessions, settings, toolbox, trash
+from agent import settings
+from agent.harness import memory, sessions, toolbox, trash
+from agent.llm import client as llm
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import QUOTE, World
 
@@ -21,8 +23,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(memory, "default_memory", lambda: world.memory)
     monkeypatch.setattr(toolbox, "open_toolbox", lambda: FakeToolbox(functools.partial(World.lookup, world)))
     monkeypatch.setattr(trash, "clean", lambda: None)
-    monkeypatch.setattr("agent.tidy.tidy_on_start", lambda: None)
-    monkeypatch.setattr("agent.tidy.tidy_later", lambda: None)
+    monkeypatch.setattr("agent.harness.tidy.tidy_on_start", lambda: None)
+    monkeypatch.setattr("agent.harness.tidy.tidy_later", lambda: None)
     monkeypatch.setattr(settings, "MEMORY_TIDY", False)
     monkeypatch.setattr(settings, "MODEL_RETRY_DELAYS_S", ())
     st.cache_resource.clear()
@@ -48,7 +50,7 @@ def test_a_failed_question_can_be_continued(world):
     respond, world.respond = world.respond, lambda messages: respond(messages) if len(world.asked) < 3 else fail()
 
     def fail():
-        raise loop.Broken("断开了")
+        raise llm.Broken("断开了")
 
     page = open_page()
     page.chat_input[0].set_value(QUOTE).run()

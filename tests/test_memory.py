@@ -6,11 +6,11 @@ from functools import partial
 
 import pytest
 
-from agent import chat
-from agent.compaction import Compaction
-from agent.memory import INDEX, LOADED_TOKENS, Memory, MemoryTools
-from agent.sessions import Sessions
-from agent.toolbox import Toolbox
+from agent.harness import chat
+from agent.harness.compaction import Compaction
+from agent.harness.memory import INDEX, LOADED_TOKENS, Memory, MemoryTools
+from agent.harness.sessions import Sessions
+from agent.harness.toolbox import Toolbox
 from tests.test_loop import call, model, says  # noqa: F401  model 是 fixture
 
 SOURCE = ("0123456789abcdef", "原话", "2026-12-27")

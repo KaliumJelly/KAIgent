@@ -6,11 +6,13 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from agent import loop, settings, tidy
-from agent.loop import Run
-from agent.memory import Memory
-from agent.sessions import MAX_ATTEMPTS, Sessions
-from agent.toolbox import Toolbox
+from agent import settings
+from agent.harness import tidy
+from agent.harness.memory import Memory
+from agent.harness.sessions import MAX_ATTEMPTS, Sessions
+from agent.harness.toolbox import Toolbox
+from agent.llm import client as llm
+from agent.runtime.loop import Run
 from api import server
 from tests.test_loop import call, model, says  # noqa: F401  model 是 fixture
 
@@ -204,7 +206,7 @@ def test_answers_do_not_wait_for_tidying(monkeypatch, sessions):
             await asyncio.sleep(0.5)
         return says("好"), "stop", {"input": 1, "cached": 0, "output": 1}, 0.0
 
-    monkeypatch.setattr(loop, "complete", complete)
+    monkeypatch.setattr(llm, "complete", complete)
     monkeypatch.setattr(server, "open_toolbox", Toolbox)
     monkeypatch.setattr(server.limiter, "enabled", False)
     monkeypatch.delenv("KAIGENT_API_KEY", raising=False)

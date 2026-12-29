@@ -7,8 +7,10 @@ from collections import Counter
 
 import pytest
 
-from agent import chat, loop, settings, tidy
-from agent.sessions import Sessions
+from agent import settings
+from agent.harness import chat, prompts, runner, tidy
+from agent.harness.sessions import Sessions
+from agent.llm import client as llm
 from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.judge import cost
 from benchmarks.longmemeval import judge as judging
@@ -60,7 +62,9 @@ def remember(messages):
 def start(monkeypatch, tmp_path):
     """返回一个函数，用假模型跑一遍。respond 输入消息，返回正文、工具名和参数。"""
     for module, names in (
-        (loop, ("SYSTEM_PROMPT", "LANGUAGE_RULE", "Compactor", "complete", "datetime", "default_store")),
+        (prompts, ("SYSTEM_PROMPT", "LANGUAGE_RULE", "datetime")),
+        (runner, ("Compactor", "default_store")),
+        (llm, ("complete",)),
         (chat, ("datetime", "default_store", "default_sessions", "default_memory")),
         (tidy, ("TIMEOUT_S", "default_sessions", "default_memory")),
         (settings, ("MODEL", "MODEL_BASE_URL", "MODEL_KEY", "MEMORY_TIDY")),
@@ -70,7 +74,7 @@ def start(monkeypatch, tmp_path):
             monkeypatch.setattr(module, name, getattr(module, name))  # 结束后恢复
     monkeypatch.setattr(running, "RETRY_DELAY_S", 0)
     monkeypatch.setattr(bench.formal, "REFRESH_S", 0.01)
-    seen, prompt, rule = [], loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE
+    seen, prompt, rule = [], prompts.SYSTEM_PROMPT, prompts.LANGUAGE_RULE
 
     async def judge(item, response):
         return {"id": item["question_id"], "judge": "fake", "correct": "Paris" in response, "raw": ""}
@@ -86,7 +90,7 @@ def start(monkeypatch, tmp_path):
                 reply["tool_calls"] = [{"id": "c", "type": "function", "function": {"name": tool, "arguments": json.dumps(arguments)}}]
             return reply, "tool_calls" if tool else "stop", USED, 0.0
 
-        loop.SYSTEM_PROMPT, loop.LANGUAGE_RULE = prompt, rule
+        prompts.SYSTEM_PROMPT, prompts.LANGUAGE_RULE = prompt, rule
         bench.isolate(complete)
         return asyncio.run(bench.execute([make()], list(modes), tmp_path / name, tmp_path / "t" / "memory", budget, 9))
 
@@ -130,7 +134,7 @@ def test_dates_prompts_and_labels_seen_by_the_model(start):
     assert [messages[0]["content"].strip()[-11:-1] for messages in tidying] == ["2023-03-01", "2023-04-01", "2023-04-02", "2023-05-20"]
     for messages, schemas in ((messages, schemas) for messages, schemas in start.seen if not is_tidy(messages)):
         if schemas:
-            assert "今天是 2023-06-01" in messages[0]["content"] and loop.LANGUAGE_RULE in messages[0]["content"] and "web_search" not in json.dumps([messages[0], schemas])
+            assert "今天是 2023-06-01" in messages[0]["content"] and prompts.LANGUAGE_RULE in messages[0]["content"] and "web_search" not in json.dumps([messages[0], schemas])
         else:
             assert len(messages) == 1 and "Current Date: 2023/06/01" in messages[0]["content"]
     assert not any(label in json.dumps(messages) for messages, _ in start.seen for label in ("answer_", "has_answer"))

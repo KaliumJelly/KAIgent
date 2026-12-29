@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from agent import chat, permission, settings
-from agent.loop import NeedsApproval
+from agent import settings
+from agent.harness import chat, permission
+from agent.runtime.loop import NeedsApproval
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import World
 

@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from agent import settings
-from agent.page import read_part
-from agent.store import Store
+from agent.harness.store import Store
+from agent.harness.tools.page import read_part
 
 logger = logging.getLogger(__name__)
 

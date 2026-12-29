@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from agent import github, page
+from agent.harness.tools import github, page
 
 
 @pytest.fixture

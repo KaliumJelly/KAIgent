@@ -10,11 +10,11 @@ import time
 from typing import Any
 
 from agent import settings, trace
-from agent.compaction import Compaction
-from agent.loop import run_agent
-from agent.memory import MemoryTools, default_memory
-from agent.sessions import CLAIM_S, Past, default_sessions
-from agent.toolbox import Toolbox
+from agent.harness.compaction import Compaction
+from agent.harness.memory import MemoryTools, default_memory
+from agent.harness.runner import run_agent
+from agent.harness.sessions import CLAIM_S, Past, default_sessions
+from agent.harness.toolbox import Toolbox
 
 logger = logging.getLogger(__name__)
 

@@ -19,8 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent.loop import Run
-from agent.sessions import Sessions
+from agent.harness.sessions import Sessions
+from agent.runtime.loop import Run
 
 DATASETS = Path(__file__).resolve().parents[2] / "datasets"
 DATA = DATASETS / "longmemeval" / "longmemeval_s_cleaned.json"

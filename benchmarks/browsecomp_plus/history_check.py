@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from agent.compaction import _describe
-from agent.store import Store
+from agent.harness.compaction import _describe
+from agent.harness.store import Store
 from benchmarks.browsecomp_plus.run import FOLLOWUPS, RUNS, SAMPLE, answer, append, load_jsonl, query_template, use_gateway
 
 MAX_REQUESTS = 20

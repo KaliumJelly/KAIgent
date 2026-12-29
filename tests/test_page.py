@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from agent import page
+from agent.harness.tools import page
 
 
 @pytest.fixture

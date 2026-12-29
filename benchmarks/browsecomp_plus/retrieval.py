@@ -14,8 +14,8 @@ from typing import Any
 
 from mcp.client.streamable_http import streamable_http_client
 
-from agent.knowledge import KnowledgeBase
-from agent.page import PAGE_CHARS, read_part
+from agent.harness.knowledge import KnowledgeBase
+from agent.harness.tools.page import PAGE_CHARS, read_part
 
 HERE = Path(__file__).resolve().parent
 DATASETS = HERE.parents[1] / "datasets"

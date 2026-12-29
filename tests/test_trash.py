@@ -5,13 +5,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from agent import chat, trash
-from agent.history import HistoryTools
-from agent.loop import Run
-from agent.memory import Memory
-from agent.sessions import Sessions
-from agent.store import Store
-from agent.toolbox import Toolbox
+from agent.harness import chat, trash
+from agent.harness.history import HistoryTools
+from agent.harness.memory import Memory
+from agent.harness.sessions import Sessions
+from agent.harness.store import Store
+from agent.harness.toolbox import Toolbox
+from agent.runtime.loop import Run
 from api import server
 from tests.test_loop import FakeToolbox, call, model, says  # noqa: F401  model 是 fixture
 

@@ -6,18 +6,19 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Container, Sequence
+from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-from agent import files, settings
+from agent import settings
 from agent.trace import span
 
 logger = logging.getLogger(__name__)
 
 Function = dict[str, str]  # 模型给出的工具名和 JSON 参数
+Rules = Mapping[str, "Rule"]  # 每个工具的规则，由上层传进来
 
 
 @dataclass(frozen=True)
@@ -33,36 +34,18 @@ class Rule:
     asks: Callable[[dict[str, Any]], bool] | None = None
 
 
-def _memory(arguments: dict[str, Any]) -> tuple[str, ...]:
-    return "memory", str(arguments["file"])
-
-
-SEARCH = Rule(retry_delays_s=(1, 2, 4, 8))
-RULES = {
-    "web_search": SEARCH,
-    "paper_search": SEARCH,
-    "web_open": Rule(retry_delays_s=(1,)),  # 网址常常是模型猜的，不值得多等
-    "paper_read": Rule(retry_delays_s=(1, 3)),
-    "github_search": Rule(retry_delays_s=(1, 3)),
-    "github_read": Rule(retry_delays_s=(1, 3)),
-    "memory_read": Rule(target=_memory),
-    "memory_write": Rule(writes=True, target=_memory),
-    "memory_delete": Rule(writes=True, target=_memory),
-    "file_read": Rule(target=files.target),
-    "file_write": Rule(writes=True, target=files.target, asks=files.changes),
-}
-
-
 REFUSED = {
     "deny": "用户拒绝了，没有执行。不要再试同样的操作。可以问用户想怎么改，或者把内容直接写在回答里。",
     "unattended": "这个操作要用户在网页上确认，现在的入口确认不了，没有执行。把内容直接写在回答里。",
 }
 
 
-async def run_in_order(functions: Sequence[Function], run: Callable[[int, Function], Awaitable[Any]]) -> list[Any]:
+async def run_in_order(
+    functions: Sequence[Function], run: Callable[[int, Function], Awaitable[Any]], rules: Rules
+) -> list[Any]:
     """同时执行，只有动同一个文件、而且其中有写入的，才按模型给出的顺序一个一个来。结果的顺序和 functions 一致。
     run 返回 None 表示要等用户决定，排在它后面的也一起等。"""
-    uses = [_use(function) for function in functions]
+    uses = [_use(function, rules) for function in functions]
     tasks: list[asyncio.Task[Any]] = []
 
     async def one(index: int, earlier: list[asyncio.Task[Any]]) -> Any:
@@ -76,21 +59,23 @@ async def run_in_order(functions: Sequence[Function], run: Callable[[int, Functi
     return list(await asyncio.gather(*tasks))
 
 
-def waiting(functions: Sequence[Function], finished: Container[int]) -> list[int]:
+def waiting(functions: Sequence[Function], finished: Container[int], rules: Rules) -> list[int]:
     """还没有结果的调用里，哪些要用户同意。排在同一个文件后面的先不算，轮到它时才知道会改什么。"""
-    uses = [_use(function) for function in functions]
+    uses = [_use(function, rules) for function in functions]
     left = [index for index in range(len(functions)) if index not in finished]
     return [
         index
         for index in left
         if not any(_conflict(uses[index], uses[other]) for other in left if other < index)
-        and review(functions[index], lambda name: "ask")[0] == "ask"
+        and review(functions[index], lambda name: "ask", rules)[0] == "ask"
     ]
 
 
-def review(function: Function, permit: Callable[[str], str]) -> tuple[str | None, dict[str, Any] | None]:
+def review(
+    function: Function, permit: Callable[[str], str], rules: Rules
+) -> tuple[str | None, dict[str, Any] | None]:
     """执行前检查要不要用户同意。返回授权的结果（不用同意的是 None），以及不能执行时直接给模型的记录。"""
-    name, asks = function["name"], RULES.get(function["name"], Rule()).asks
+    name, asks = function["name"], rules.get(function["name"], Rule()).asks
     if asks is None:
         return None, None
     try:
@@ -104,10 +89,10 @@ def review(function: Function, permit: Callable[[str], str]) -> tuple[str | None
     return permission, _record(function, refused, False) if refused else None
 
 
-async def execute(function: Function, call: Callable[[str, dict[str, Any]], Any]) -> dict[str, Any]:
+async def execute(function: Function, call: Callable[[str, dict[str, Any]], Any], rules: Rules) -> dict[str, Any]:
     """执行一次工具调用，返回要存下的记录。出错时把原因交给模型，由它决定换个参数、换工具还是放弃。"""
     name, arguments = function["name"], function["arguments"]
-    delays = [*RULES.get(name, Rule()).retry_delays_s]
+    delays = [*rules.get(name, Rule()).retry_delays_s]
     retries, started = 0, time.perf_counter()
     with span(name, "TOOL", arguments) as current:
         try:
@@ -142,9 +127,9 @@ def _failed(error: Exception) -> str:
     return f"工具调用失败：{type(error).__name__}: {error}"
 
 
-def _use(function: Function) -> tuple[bool, tuple[str, ...]] | None:
+def _use(function: Function, rules: Rules) -> tuple[bool, tuple[str, ...]] | None:
     """会不会写，以及动哪个文件。参数有错的不会真正执行，不用排队。"""
-    rule = RULES.get(function["name"], Rule())
+    rule = rules.get(function["name"], Rule())
     try:
         return (rule.writes, rule.target(json.loads(function["arguments"] or "{}"))) if rule.target else None
     except (ValueError, KeyError, TypeError):
