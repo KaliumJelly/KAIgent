@@ -41,8 +41,9 @@ class HistoryTools:
     schemas = [SCHEMA]
     prompt = ""
 
-    def __init__(self, sessions: Sessions, session_id: str):
-        self._sessions, self._session_id, self._searches = sessions, session_id, 0
+    def __init__(self, sessions: Sessions, session_id: str, searched: int = 0):
+        """searched 是这个问题已经搜过几次，接着跑时用。"""
+        self._sessions, self._session_id, self._searches = sessions, session_id, searched
 
     async def refresh(self) -> None:
         pass

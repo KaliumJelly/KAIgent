@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from agent import settings
-from agent.loop import Run
+from agent.loop import Progress, Run
 
 TITLE_CHARS = 30
 CLAIM_S = 180  # 整理长期记忆时占用这么久，过了还没完成，就当作中途退出了
 MAX_ATTEMPTS = 3  # 一轮问答最多试着整理这么多次
+ALIVE_S = 20  # 正在跑的问题超过这么久没有报平安，就当作程序已经退出
 BATCH = 20  # 一次最多整理几轮
 
 # question、answer、steps 是原始记录，写好后不再改，工具结果始终是原文。
@@ -46,9 +47,23 @@ CREATE INDEX IF NOT EXISTS turns_of_session ON turns (session_id);
 CREATE TABLE IF NOT EXISTS tidied (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id), claimed_at TEXT, attempts INTEGER NOT NULL DEFAULT 1, result TEXT
 );
+-- 还没答完的问题跑到哪里，答完就删掉。上下文的 keep 和 context 与 turns 里的一样；alive_at 是最近一次报平安的时间，
+-- 停下后清空，突然退出时来不及清空，过 ALIVE_S 秒就当作停下了。
+CREATE TABLE IF NOT EXISTS progress (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id), alive_at TEXT,
+    keep INTEGER, context TEXT, question INTEGER, open_from INTEGER, compacted TEXT, elapsed_s REAL, token_scale REAL
+);
+CREATE TABLE IF NOT EXISTS progress_steps (
+    turn_id INTEGER NOT NULL REFERENCES turns(id), step INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY (turn_id, step)
+);
+CREATE TABLE IF NOT EXISTS progress_tools (
+    turn_id INTEGER NOT NULL REFERENCES turns(id), step INTEGER NOT NULL, number INTEGER NOT NULL, content TEXT NOT NULL,
+    PRIMARY KEY (turn_id, step, number)
+);
 -- 搜索用的索引，rowid 就是 turns.id，内容先经过 _spaced 处理。
 CREATE VIRTUAL TABLE IF NOT EXISTS turn_words USING fts5(question, answer, tokenize = 'porter unicode61');
 """
+PROGRESS_TABLES = ("progress", "progress_steps", "progress_tools")
 PATH = """
 WITH RECURSIVE path AS (
     SELECT * FROM turns WHERE id = ?
@@ -90,6 +105,7 @@ class Sessions:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        self._before: dict[int, list[dict[str, Any]]] = {}  # 正在跑的问题，前一个答完的问题的上下文
         self._db.executescript(TABLES)
         with self._db:  # 加上搜索以前就有的会话
             missing = "SELECT * FROM turns WHERE answer IS NOT NULL AND id NOT IN (SELECT rowid FROM turn_words)"
@@ -131,6 +147,8 @@ class Sessions:
             turns = "(SELECT id FROM turns WHERE session_id = ?)"
             self._db.execute(f"DELETE FROM turn_words WHERE rowid IN {turns}", (session_id,))
             self._db.execute(f"DELETE FROM tidied WHERE turn_id IN {turns}", (session_id,))
+            for table in PROGRESS_TABLES:
+                self._db.execute(f"DELETE FROM {table} WHERE turn_id IN {turns}", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
             self._db.execute("INSERT INTO turn_words (turn_words) VALUES ('optimize')")  # 索引里删掉的词要合并后才真正消失
 
@@ -159,19 +177,94 @@ class Sessions:
         self._change("UPDATE sessions SET memory = ? WHERE id = ?", _dump(memory), session_id)
 
     def finish(self, turn_id: int, run: Run) -> None:
-        """一次写入答案和上下文，不会只写一半。"""
-        before, keep = last_run(self._path(turn_id)).messages, 0
-        while keep < min(len(before), len(run.messages)) and before[keep] == run.messages[keep]:
-            keep += 1
-        context = _dump(run.messages[keep:])
+        """一次写入答案和上下文，不会只写一半；同时删掉中途存的进度。"""
+        keep, context = self._difference(turn_id, run)
+        self._before.pop(turn_id, None)
         with self._lock, self._db:
             self._db.execute(
                 "UPDATE turns SET answer = ?, stop_reason = ?, elapsed_s = ?, steps = ?, keep = ?, context = ?, token_scale = ?"
                 " WHERE id = ?",
                 (run.answer, run.stop_reason, run.elapsed_s, _dump(run.steps), keep, context, run.token_scale, turn_id),
             )
+            for table in PROGRESS_TABLES:
+                self._db.execute(f"DELETE FROM {table} WHERE turn_id = ?", (turn_id,))
             for (question,) in self._db.execute("SELECT question FROM turns WHERE id = ?", (turn_id,)).fetchall():
                 self._index(turn_id, question, run.answer)
+
+    def save_progress(self, turn_id: int, progress: Progress) -> None:
+        """存下跑到哪里。步骤写好后不再变，所以只加新的。"""
+        run, (keep, context) = progress.run, self._difference(turn_id, progress.run)
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO progress (turn_id, alive_at, keep, context, question, open_from, compacted, elapsed_s, token_scale)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (turn_id) DO UPDATE SET"
+                " alive_at = excluded.alive_at, keep = excluded.keep, context = excluded.context, question = excluded.question,"
+                " open_from = excluded.open_from, compacted = excluded.compacted, elapsed_s = excluded.elapsed_s,"
+                " token_scale = excluded.token_scale",
+                (
+                    turn_id, _now(), keep, context, progress.question, progress.open_from,
+                    _dump(progress.compacted), run.elapsed_s, run.token_scale,
+                ),
+            )  # fmt: skip
+            (saved,) = self._db.execute("SELECT count(*) FROM progress_steps WHERE turn_id = ?", (turn_id,)).fetchone()
+            self._db.executemany(
+                "INSERT INTO progress_steps VALUES (?, ?, ?)",
+                [(turn_id, at, _dump({**step, "tool_calls": []})) for at, step in enumerate(run.steps) if at >= saved],
+            )
+
+    def save_tool(self, turn_id: int, step: int, number: int, done: dict[str, Any]) -> None:
+        self._change("INSERT OR REPLACE INTO progress_tools VALUES (?, ?, ?, ?)", turn_id, step, number, _dump(done))
+
+    def progress(self, turn_id: int) -> Progress | None:
+        """没答完的问题跑到哪里；已经答完，或者还没存过进度的，返回 None。"""
+        found = self._query("SELECT * FROM progress WHERE turn_id = ? AND context IS NOT NULL", turn_id)
+        if not found:
+            return None
+        saved = found[0]
+        steps = [json.loads(row[0]) for row in self._query("SELECT content FROM progress_steps WHERE turn_id = ? ORDER BY step", turn_id)]
+        results: list[dict[int, dict[str, Any]]] = [{} for _ in steps]
+        for row in self._query("SELECT * FROM progress_tools WHERE turn_id = ? ORDER BY step, number", turn_id):
+            if row["step"] < len(results):  # 这一步本身没存成功时，它的结果也用不上
+                results[row["step"]][row["number"]] = json.loads(row["content"])
+        for step, done in zip(steps, results):
+            step["tool_calls"] = list(done.values())
+        messages = [*last_run(self._path(turn_id)).messages[: saved["keep"]], *json.loads(saved["context"])]
+        waiting = bool(messages[-1].get("tool_calls"))
+        run = Run(steps=steps, messages=messages, elapsed_s=saved["elapsed_s"], token_scale=saved["token_scale"])
+        return Progress(
+            run, saved["question"], saved["open_from"], json.loads(saved["compacted"]), results[-1] if waiting else {}
+        )
+
+    def take(self, turn_id: int) -> bool:
+        """开始跑一个问题前先占住它。它还在别处跑着时返回 False，所以两个页面同时点继续，只有一个能跑。"""
+        with self._lock, self._db:
+            taken = self._db.execute(
+                "INSERT INTO progress (turn_id, alive_at) VALUES (?, ?) ON CONFLICT (turn_id) DO UPDATE SET alive_at = excluded.alive_at"
+                " WHERE alive_at IS NULL OR alive_at < ?",
+                (turn_id, _now(), _now(-ALIVE_S)),
+            )
+        return bool(taken.rowcount)
+
+    def alive(self, turn_id: int) -> None:
+        """报平安：这个问题还在跑。"""
+        self._change("UPDATE progress SET alive_at = ? WHERE turn_id = ?", _now(), turn_id)
+
+    def stopped(self, turn_id: int) -> None:
+        """这个问题停下了，可以马上继续。"""
+        self._before.pop(turn_id, None)
+        self._change("UPDATE progress SET alive_at = NULL WHERE turn_id = ?", turn_id)
+
+    def is_running(self, turn_id: int) -> bool:
+        return bool(self._query("SELECT 1 FROM progress WHERE turn_id = ? AND alive_at >= ?", turn_id, _now(-ALIVE_S)))
+
+    def _difference(self, turn_id: int, run: Run) -> tuple[int, str]:
+        """上下文里有几条和上一个答完的问题相同，以及后面不同的部分。"""
+        if turn_id not in self._before:  # 前面的问题不会再变，一次运行里只读一遍
+            self._before[turn_id] = last_run(self._path(turn_id)).messages
+        before, keep = self._before[turn_id], 0
+        while keep < min(len(before), len(run.messages)) and before[keep] == run.messages[keep]:
+            keep += 1
+        return keep, _dump(run.messages[keep:])
 
     def search(
         self, query: str, limit: int, exclude: str = "", after: str | None = None, before: str | None = None
@@ -316,6 +409,10 @@ def _midnight(date: str, days: int = 0) -> str:
 def _expired(now: datetime) -> str:
     """在这之前开始的整理，当作已经中途退出。"""
     return (now - timedelta(seconds=CLAIM_S)).isoformat(timespec="seconds")
+
+
+def _now(seconds: int = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
 
 
 def _dump(value: Any) -> str:

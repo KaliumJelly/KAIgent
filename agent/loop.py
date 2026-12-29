@@ -77,6 +77,25 @@ class Run:
     token_scale: float = 1.0
 
 
+@dataclass
+class Progress:
+    """没跑完的运行停在哪里，用来接着跑。run 里是到最后一次存盘为止的上下文和步骤。"""
+
+    run: Run
+    question: int  # 当前问题在 run.messages 里的位置
+    open_from: int  # 从这条消息开始，是还没答完的问题
+    compacted: dict[str, Any] | None = None  # 存盘前刚做过的压缩，还没记进步骤
+    finished: dict[int, dict[str, Any]] = field(default_factory=dict)  # 最后一步里已经有结果的工具调用：第几个和结果
+
+
+class Saver(Protocol):
+    """边跑边存。每次请求模型之前、每次模型回复之后调用 save，每个工具返回后马上调用 save_tool。"""
+
+    def save(self, progress: Progress) -> None: ...
+
+    def save_tool(self, step: int, index: int, done: dict[str, Any]) -> None: ...
+
+
 async def run_agent(
     question: str,
     toolbox: Toolbox,
@@ -86,8 +105,13 @@ async def run_agent(
     store: Store | None = None,
     token_scale: float = 1.0,
     extras: Sequence[Extra] = (),
+    saver: Saver | None = None,
+    resume: Progress | None = None,
+    open_from: int | None = None,
 ) -> Run:
-    started = time.perf_counter()
+    """回答一个问题。填了 resume 就从停下的地方接着跑，不再看 history 和 token_scale。
+    history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。"""
+    started = time.perf_counter() - (resume.run.elapsed_s if resume else 0)
     schemas = await toolbox.schemas()
     for extra in extras:
         schemas = [*schemas, *extra.schemas]
@@ -96,12 +120,18 @@ async def run_agent(
     async def summarize(covered: list[Message]) -> tuple[str, dict[str, int]]:
         return await _summarize([{"role": "system", "content": system}, *covered], schemas)
 
-    messages = [*(history or [])]
     manual = question.strip() == COMPACT_COMMAND
-    if not manual:
-        messages.append({"role": "user", "content": question})
+    if resume:
+        messages, token_scale = [*resume.run.messages], resume.run.token_scale
+        position, open_from = resume.question, resume.open_from
+    else:
+        messages, position = [*(history or [])], len(history or [])
+        if not manual:
+            messages.append({"role": "user", "content": question})
     tools = json.dumps(schemas, ensure_ascii=False)
-    context = Compactor(compaction, store or default_store(), messages, len(history or []), system + tools, summarize, token_scale)
+    context = Compactor(
+        compaction, store or default_store(), messages, position, system + tools, summarize, token_scale, open_from
+    )
     schemas = [*schemas, *context.schemas]
 
     async def compact(force: bool = False) -> dict[str, Any] | None:
@@ -125,15 +155,50 @@ async def run_agent(
         elapsed_s = round(time.perf_counter() - started, 2)
         return Run(answer, "compact", elapsed_s, messages=messages, token_scale=context.scale)
     run = Run(tools=[schema["function"]["name"] for schema in schemas], messages=messages)
+    if resume:
+        run.steps = [*resume.run.steps]
+
+    def save(compacted: dict[str, Any] | None = None) -> None:
+        run.elapsed_s = round(time.perf_counter() - started, 2)
+        run.token_scale = context.scale
+        if saver:
+            saver.save(Progress(run, context.question, context.open_from, compacted))
 
     def on_text(text: str) -> None:
         if run.first_text_s is None:
             run.first_text_s = round(time.perf_counter() - started, 2)
         on_event({"type": "text", "text": text})
 
+    async def run_tools(calls: list[dict[str, Any]], finished: dict[int, dict[str, Any]]) -> None:
+        step = len(run.steps) - 1
+
+        async def one(index: int, function: dict[str, str]) -> dict[str, Any]:
+            if index in finished:
+                return finished[index]
+            on_event({"type": "tool", **function})
+            done = await _run_tool(toolbox, context, extras, function)
+            if saver:
+                saver.save_tool(step, index, done)
+            return done
+
+        results = await asyncio.gather(*(one(index, call["function"]) for index, call in enumerate(calls)))
+        run.steps[step]["tool_calls"] = results
+        context.add(
+            *({"role": "tool", "tool_call_id": call["id"], "content": done["result"]} for call, done in zip(calls, results))
+        )
+
     with span("agent_run", "AGENT", question) as root:
+        compacted, finished = (resume.compacted, resume.finished) if resume else (None, {})
+        if not resume:
+            save()
         while True:
-            compacted = await compact()
+            # 最后一条是工具调用，说明还差结果：刚收到模型的回复，或者上次停在这里，已经有结果的不再重跑。
+            if calls := messages[-1].get("tool_calls"):
+                await run_tools(calls, finished)
+                finished = {}
+            if done := await compact():
+                compacted = done
+                save(compacted)
             # 不限制步数和时间；只有压缩后仍然放不下，才让模型用已有资料作答。
             limit = "context_limit" if context.overflowed else None
             # 上限提示只在这一次请求里用，不留在历史里，否则下一个问题的模型会以为仍然不能用工具。
@@ -154,22 +219,13 @@ async def run_agent(
                 "tool_calls": [],
             }
             run.steps.append(step)
+            compacted = None
 
-            calls = reply.get("tool_calls")
-            if limit or not calls:
+            if limit or not reply.get("tool_calls"):
                 run.answer = reply["content"]
                 run.stop_reason = limit or ("answer" if finish_reason == "stop" else finish_reason)
                 break
-
-            for call in calls:
-                on_event({"type": "tool", **call["function"]})
-            step["tool_calls"] = await asyncio.gather(*(_run_tool(toolbox, context, extras, call["function"]) for call in calls))
-            context.add(
-                *(
-                    {"role": "tool", "tool_call_id": call["id"], "content": done["result"]}
-                    for call, done in zip(calls, step["tool_calls"])
-                )
-            )
+            save()
         root.set_attribute("output.value", run.answer)
 
     run.elapsed_s = round(time.perf_counter() - started, 2)

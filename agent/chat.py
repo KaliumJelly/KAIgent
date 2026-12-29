@@ -1,38 +1,150 @@
-"""在一个会话里回答一个问题：接上以前的上下文，带上长期记忆和历史搜索，答完存下来。网页和 API 都用这一个入口。"""
+"""在一个会话里回答一个问题：接上以前的上下文，带上长期记忆和历史搜索，边跑边存，答完存下来。网页和 API 都用这一个入口。"""
 from __future__ import annotations
 
+import asyncio
 import datetime
-from collections.abc import Callable
+import logging
+import sqlite3
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from functools import partial
+from typing import Any
 
-from agent.history import HistoryTools
-from agent.loop import COMPACT_COMMAND, Event, Run, run_agent
+from agent.history import HISTORY_SEARCH, HistoryTools
+from agent.loop import COMPACT_COMMAND, Event, Message, Progress, Run, run_agent
 from agent.memory import MemoryTools, default_memory
-from agent.sessions import default_sessions, last_run
+from agent.sessions import ALIVE_S, Sessions, Turn, default_sessions, last_run
 from agent.store import default_store
 from agent.tidy import settled
 from agent.toolbox import Toolbox
+
+logger = logging.getLogger(__name__)
+
+# 放在新问题前面。由模型判断新问题要不要用到上一个问题的结果，要用就先做完，等于间接的“继续”。
+UNFINISHED = """\
+（上一个问题被中断，还没有答完，已经查到的内容都在上面。下面这个问题要用到它的结果时，先接着把它做完，再回答；\
+用不到时不用管它，直接回答下面的问题。）
+
+"""
+NO_RESULT = "调用被中断，没有结果。还需要时重新调用。"
 
 
 class SessionDeleted(ValueError):
     """这个会话在回收站里，要先恢复才能接着聊。"""
 
 
+class NothingToResume(ValueError):
+    """最后一个问题已经答完，或者还在跑，不能继续。"""
+
+
 async def chat(session_id: str, question: str, toolbox: Toolbox, on_event: Callable[[Event], None] = lambda event: None) -> Run:
-    sessions, memory = default_sessions(), default_memory()
+    sessions = default_sessions()
+    turns = _load(sessions, session_id)
+    turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
+    sessions.take(turn_id)
+    turn = Turn(turn_id, datetime.date.today().isoformat(), question, None)
+    return await _run(sessions, session_id, [*turns, turn], toolbox, on_event)
+
+
+async def resume(session_id: str, toolbox: Toolbox, on_event: Callable[[Event], None] = lambda event: None) -> Run:
+    """接着跑会话里最后一个没答完的问题。已经有结果的步骤不重跑，没有结果的都重跑。"""
+    sessions = default_sessions()
+    turns = _load(sessions, session_id)
+    if not turns or turns[-1].run or not sessions.take(turns[-1].id):
+        raise NothingToResume("没有可以继续的问题，它可能已经答完，或者还在运行")
+    return await _run(sessions, session_id, turns, toolbox, on_event)
+
+
+async def _run(
+    sessions: Sessions, session_id: str, turns: list[Turn], toolbox: Toolbox, on_event: Callable[[Event], None]
+) -> Run:
+    """跑最后一个问题。存过进度就从那里接着跑，没有就从头开始。"""
+    *before, turn = turns
+    async with _alive(sessions, turn.id):
+        said = [(turn.date, turn.question) for turn in turns]
+        remembered = MemoryTools(default_memory(), sessions.memory(session_id), session_id, said, partial(settled, session_id))
+        question, history, searched, options = turn.question, None, 0, {}
+        if progress := sessions.progress(turn.id):
+            searched = sum(call["name"] == HISTORY_SEARCH for step in progress.run.steps for call in step["tool_calls"])
+            options = {"resume": progress}
+        else:
+            previous = last_run(before)
+            history, options = previous.messages, {"token_scale": previous.token_scale}
+            stopped = _stopped(sessions, before)
+            if stopped:
+                history = _with_results(stopped)
+                options = {"token_scale": stopped.run.token_scale, "open_from": stopped.open_from}
+            if question.strip() != COMPACT_COMMAND:
+                question = (UNFINISHED if stopped else "") + question + remembered.notice()
+        extras = [remembered, HistoryTools(sessions, session_id, searched)]
+        saver = _Saver(sessions, session_id, turn.id, remembered)
+        store = default_store().owned(session_id)
+        run = await run_agent(question, toolbox, history, on_event, store=store, extras=extras, saver=saver, **options)
+        sessions.finish(turn.id, run)
+        sessions.save_memory(session_id, remembered.state)
+    return run
+
+
+class _Saver:
+    """把进度存进会话。存不进去时只记录警告，不影响这次回答。"""
+
+    def __init__(self, sessions: Sessions, session_id: str, turn_id: int, remembered: MemoryTools):
+        self._sessions, self._session_id, self._turn_id, self._remembered = sessions, session_id, turn_id, remembered
+
+    def save(self, progress: Progress) -> None:
+        try:
+            # 系统提示词里的记忆要和上下文对应，先存它：中间断掉时，最多是提示词比上下文新，仍然能接着跑。
+            self._sessions.save_memory(self._session_id, self._remembered.state)
+            self._sessions.save_progress(self._turn_id, progress)
+        except sqlite3.Error as exc:
+            logger.warning("进度没有存成功：%s: %s", type(exc).__name__, exc)
+
+    def save_tool(self, step: int, index: int, done: dict[str, Any]) -> None:
+        try:
+            self._sessions.save_tool(self._turn_id, step, index, done)
+        except sqlite3.Error as exc:
+            logger.warning("工具结果没有存成功：%s: %s", type(exc).__name__, exc)
+
+
+@asynccontextmanager
+async def _alive(sessions: Sessions, turn_id: int) -> AsyncGenerator[None, None]:
+    """运行期间定时报平安；停下、出错或答完时马上让出。程序突然退出时来不及让出，过一会儿自动失效。"""
+
+    async def beat() -> None:
+        while True:
+            await asyncio.sleep(ALIVE_S / 4)
+            try:
+                sessions.alive(turn_id)
+            except sqlite3.Error as exc:
+                logger.warning("没有记下运行状态：%s: %s", type(exc).__name__, exc)
+
+    task = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        sessions.stopped(turn_id)
+
+
+def _load(sessions: Sessions, session_id: str) -> list[Turn]:
     if sessions.is_deleted(session_id):
         raise SessionDeleted("这个会话已经删除，恢复后才能接着聊")
-    turns = sessions.load(session_id)
-    turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
-    previous = last_run(turns)
-    said = [*((turn.date, turn.question) for turn in turns), (datetime.date.today().isoformat(), question)]
-    remembered = MemoryTools(memory, sessions.memory(session_id), session_id, said, partial(settled, session_id))
-    extras = [remembered, HistoryTools(sessions, session_id)]
-    asked = question if question.strip() == COMPACT_COMMAND else question + remembered.notice()
-    store = default_store().owned(session_id)
-    run = await run_agent(
-        asked, toolbox, previous.messages, on_event, store=store, token_scale=previous.token_scale, extras=extras
-    )
-    sessions.finish(turn_id, run)
-    sessions.save_memory(session_id, remembered.state)
-    return run
+    return sessions.load(session_id)
+
+
+def _stopped(sessions: Sessions, turns: list[Turn]) -> Progress | None:
+    """上一个答完的问题之后，最近一个停在半路的问题的进度；还在别处跑着的不算。"""
+    for turn in reversed(turns):
+        if turn.run or sessions.is_running(turn.id):
+            return None
+        if progress := sessions.progress(turn.id):
+            return progress
+    return None
+
+
+def _with_results(progress: Progress) -> list[Message]:
+    """没答完的问题的上下文。每个工具调用都要有结果，接口才接受，所以没有结果的注明被中断。"""
+    messages = progress.run.messages
+    calls = messages[-1].get("tool_calls") or []
+    results = [progress.finished[at]["result"] if at in progress.finished else NO_RESULT for at in range(len(calls))]
+    return [*messages, *({"role": "tool", "tool_call_id": call["id"], "content": text} for call, text in zip(calls, results))]
