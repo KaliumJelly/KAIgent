@@ -535,7 +535,7 @@ def test_summary_requests_offer_the_same_tools_as_normal_ones(monkeypatch):
     """系统提示词和工具说明都和平时一样，写摘要时才能用上前面的缓存。"""
     requests = []
 
-    async def complete(messages, schemas, allow_tools, on_text=lambda text: None):
+    async def complete(messages, schemas, allow_tools, on_event=lambda event: None, thinking=None):
         requests.append((messages[0], [schema["function"]["name"] for schema in schemas]))
         return says("好"), "stop", {"input": 1, "output": 1}, 0.0
 

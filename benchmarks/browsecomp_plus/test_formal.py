@@ -54,7 +54,7 @@ def start(monkeypatch, tmp_path):
     monkeypatch.setattr(judging, "judge", fake_judge)
 
     def run(on_request=lambda number: None, budget=1000.0, concurrency=50):
-        async def complete(messages, schemas, allow_tools=True, on_text=lambda text: None):
+        async def complete(messages, schemas, allow_tools=True, on_event=lambda event: None, thinking=None):
             state["requests"] += 1
             on_request(state["requests"])
             state["now"] += 1

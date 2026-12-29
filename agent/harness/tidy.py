@@ -15,6 +15,7 @@ from agent.harness.memory import MemoryTools, default_memory
 from agent.harness.runner import run_agent
 from agent.harness.sessions import CLAIM_S, Past, default_sessions
 from agent.harness.toolbox import Toolbox
+from agent.llm import models
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ async def _tidy(turns: list[Past]) -> dict[str, Any]:
     if trace.ENABLED:
         default_sessions().traced(turns[0].session_id)
     with trace.session(turns[0].session_id):
-        run = await run_agent(prompt, _NoTools(), compaction=Compaction(strategy="none"), extras=[tools])
+        run = await run_agent(prompt, _NoTools(), compaction=Compaction(strategy="none"), extras=[tools], thinking=models.DEFAULT)
     usage = {key: sum(step["usage"].get(key, 0) for step in run.steps) for key in ("input", "cached", "output")}
     logger.info("整理了 %d 轮，改了 %d 份记忆，%d 次请求，%s", len(turns), len(tools.changed), len(run.steps), usage)
     changes = [{"file": file, "before": first, "after": last} for file, (first, last) in tools.changed.items()]

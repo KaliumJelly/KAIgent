@@ -2,6 +2,7 @@
 *
 !pyproject.toml
 !uv.lock
+!models.toml
 !agent/
 !api/
 **/__pycache__/

@@ -8,6 +8,7 @@ import pytest
 
 from agent import settings
 from agent.harness import chat, runner
+from agent.llm import openai_chat
 from agent.llm import client as llm
 from tests.test_loop import FakeToolbox, call, chunk, says, tool_part
 from tests.test_resume import Killed, World
@@ -30,7 +31,7 @@ def server(monkeypatch):
     def install(*plans):
         requests, queue = [], list(plans)
 
-        def client():
+        def client(*args):
             async def create(**kwargs):
                 requests.append(kwargs["messages"])
                 plan = queue.pop(0)
@@ -47,7 +48,7 @@ def server(monkeypatch):
 
             return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
-        monkeypatch.setattr(llm, "_client", client)
+        monkeypatch.setattr(openai_chat, "_client", client)
         return requests
 
     return install

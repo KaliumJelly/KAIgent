@@ -461,7 +461,7 @@ async def execute(
 def fake_model() -> tuple[Any, Any]:
     """演示用的假模型和假判分，不联网：整理时什么都不记，答题时搜一次再回答。"""
 
-    async def complete(messages: Any, schemas: Any, allow_tools: bool = True, on_text: Any = lambda text: None) -> Any:
+    async def complete(messages: Any, schemas: Any, allow_tools: bool = True, on_event: Any = lambda event: None, thinking: Any = None) -> Any:
         await asyncio.sleep(0.01)
         spent = {"input": sum(len(m.get("content") or "") for m in messages) // 4, "cached": 0, "output": 50}
         searching = any(schema["function"]["name"] == HISTORY_SEARCH for schema in schemas)

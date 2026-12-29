@@ -19,7 +19,7 @@ from agent.harness.sessions import ALIVE_S, Sessions, Turn, default_sessions, la
 from agent.harness.store import default_store
 from agent.harness.tidy import settled
 from agent.harness.toolbox import Toolbox
-from agent.llm.client import Message
+from agent.llm.types import Message
 from agent.runtime.loop import Event, Progress, Run
 
 logger = logging.getLogger(__name__)
@@ -42,30 +42,46 @@ class NothingToResume(ValueError):
 
 
 async def chat(
-    session_id: str, question: str, toolbox: Toolbox, on_event: Callable[[Event], None] = lambda event: None, attended: bool = False
+    session_id: str,
+    question: str,
+    toolbox: Toolbox,
+    on_event: Callable[[Event], None] = lambda event: None,
+    attended: bool = False,
+    thinking: str | None = None,
 ) -> Run:
-    """attended：有人在页面上，写入可以停下来等确认，这时抛出 NeedsApproval；没有人时直接当作不允许。"""
+    """attended：有人在页面上，写入可以停下来等确认，这时抛出 NeedsApproval；没有人时直接当作不允许。
+    thinking 是这次的思考等级，不填就用 models.toml 里的；同一个会话每次可以不同。"""
     sessions = default_sessions()
     turns = _load(sessions, session_id)
     turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
     sessions.take(turn_id)
     turn = Turn(turn_id, datetime.date.today().isoformat(), question, None)
-    return await _run(sessions, session_id, [*turns, turn], toolbox, on_event, attended)
+    return await _run(sessions, session_id, [*turns, turn], toolbox, on_event, attended, thinking)
 
 
 async def resume(
-    session_id: str, toolbox: Toolbox, on_event: Callable[[Event], None] = lambda event: None, attended: bool = False
+    session_id: str,
+    toolbox: Toolbox,
+    on_event: Callable[[Event], None] = lambda event: None,
+    attended: bool = False,
+    thinking: str | None = None,
 ) -> Run:
     """接着跑会话里最后一个没答完的问题。已经有结果的步骤不重跑，没有结果的都重跑。"""
     sessions = default_sessions()
     turns = _load(sessions, session_id)
     if not turns or turns[-1].run or not sessions.take(turns[-1].id):
         raise NothingToResume("没有可以继续的问题，它可能已经答完，或者还在运行")
-    return await _run(sessions, session_id, turns, toolbox, on_event, attended)
+    return await _run(sessions, session_id, turns, toolbox, on_event, attended, thinking)
 
 
 async def _run(
-    sessions: Sessions, session_id: str, turns: list[Turn], toolbox: Toolbox, on_event: Callable[[Event], None], attended: bool
+    sessions: Sessions,
+    session_id: str,
+    turns: list[Turn],
+    toolbox: Toolbox,
+    on_event: Callable[[Event], None],
+    attended: bool,
+    thinking: str | None,
 ) -> Run:
     """跑最后一个问题。存过进度就从那里接着跑，没有就从头开始。"""
     *before, turn = turns
@@ -91,6 +107,7 @@ async def _run(
         saver = _Saver(sessions, session_id, turn.id, remembered)
         store = default_store().owned(session_id)
         options["permit"] = Permission(sessions, session_id, turn.id, attended)
+        options["thinking"] = thinking
         with trace.session(session_id):
             run = await run_agent(question, toolbox, history, on_event, store=store, extras=extras, saver=saver, **options)
         sessions.finish(turn.id, run)

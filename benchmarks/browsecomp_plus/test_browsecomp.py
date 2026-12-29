@@ -54,7 +54,7 @@ def model(monkeypatch):
     def install(*replies, cached=90, size=100):
         queue, seen = list(replies), []
 
-        async def complete(messages, schemas, allow_tools=True, on_text=lambda text: None):
+        async def complete(messages, schemas, allow_tools=True, on_event=lambda event: None, thinking=None):
             seen.append((list(messages), schemas))
             reply = queue.pop(0) if len(queue) > 1 else queue[0]
             if isinstance(reply, Exception):

@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from agent import settings
 from agent.harness import memory, sessions, toolbox, trash
-from agent.llm import client as llm
+from agent.llm.types import Broken
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import QUOTE, World
 
@@ -50,7 +50,7 @@ def test_a_failed_question_can_be_continued(world):
     respond, world.respond = world.respond, lambda messages: respond(messages) if len(world.asked) < 3 else fail()
 
     def fail():
-        raise llm.Broken("断开了")
+        raise Broken("断开了")
 
     page = open_page()
     page.chat_input[0].set_value(QUOTE).run()

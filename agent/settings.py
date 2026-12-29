@@ -10,10 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 load_dotenv(PROJECT_ROOT / ".env")
 
-# DeepSeek 官方接口，deepseek-flash 对应 V4.1 Flash。
-MODEL = "deepseek-flash"
-MODEL_BASE_URL = "https://api.deepseek.com"
-MODEL_KEY = "DS_API"
+# 用哪个模型、思考等级和上下文窗口在 models.toml 里。
 MODEL_RETRY_DELAYS_S = (1, 2, 4)  # 断线、限流和服务端错误时重试，每次等这么久
 MODEL_TIMEOUT_S = 300
 MAX_STEPS = 100  # 一个问题最多成功请求模型这么多次，最后一次不能再用工具；续跑后接着累计
@@ -23,8 +20,7 @@ TOOL_TIMEOUT_S = 90  # 一次工具调用最多用这么久，包括重试
 REQUEST_TIMEOUT_S = 30  # 工具里的一次网络请求
 
 # 上下文压缩，三级压缩和各策略的做法见 compaction.py。
-# 窗口和阈值与 BrowseComp-Plus 评测一致，见 benchmarks/browsecomp_plus/results。
-CONTEXT_WINDOW = 1_000_000
+# 阈值与 BrowseComp-Plus 评测一致，见 benchmarks/browsecomp_plus/results。
 COMPACT_STRATEGY = "aggressive"
 COMPACT_TRIGGER = 0.5  # 一级：用到窗口的 50% 时，折叠工具结果
 COMPACT_TARGET = 0.35  # 二级：折叠后仍超过 50%，从最早的问答开始写成摘要，降到 35% 为止
