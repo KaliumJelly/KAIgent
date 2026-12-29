@@ -172,6 +172,32 @@ def test_stopping_keeps_what_was_found(world):
     assert world.resume().answer == "答完" and world.looked == ["甲", "乙", "丙", "丁"]
 
 
+def test_steps_add_up_across_resumes(world, monkeypatch):
+    """一共最多四步：中断前走了两步，续跑只剩两步，断线重试的不算。"""
+    monkeypatch.setattr(loop.settings, "MAX_STEPS", 4)
+    monkeypatch.setattr(loop.settings, "MODEL_RETRY_DELAYS_S", (0, 0, 0))
+    failures = []
+
+    def respond(messages):
+        if len(world.asked) in (2, 3):
+            failures.append(1)
+            raise loop.Broken
+        return says("只查到这些") if messages[-1]["content"] == loop.LIMIT_NOTICES["step_limit"] else plan(messages)
+
+    async def lookup(key, size=10):
+        if key == "丙" and "丙" not in world.looked:
+            world.looked.append(key)
+            raise Killed
+        return await World.lookup(world, key, size)
+
+    world.respond, world.lookup = respond, lookup
+    with pytest.raises(Killed):
+        world.start()
+    world.restart()
+    run = world.resume()
+    assert len(failures) == 2 and (run.answer, run.stop_reason, len(run.steps)) == ("只查到这些", "step_limit", 4)
+
+
 def test_nothing_to_resume(world):
     with pytest.raises(chat.NothingToResume):
         world.resume()
@@ -189,7 +215,7 @@ def test_only_one_page_can_resume(world, monkeypatch):
     turn = world.sessions.start("会话", QUOTE, None)
     other = Sessions(world.folder / "kaigent.db")
     assert other.take(turn) and not world.sessions.take(turn) and world.sessions.is_running(turn)
-    monkeypatch.setattr(sessions_module, "ALIVE_S", 0)  # 占用过期，说明那边已经退出
+    monkeypatch.setattr(sessions_module, "ALIVE_S", -1)  # 占用过期，说明那边已经退出
     assert world.sessions.take(turn)
     other.stopped(turn)
     assert not world.sessions.is_running(turn)
@@ -273,7 +299,7 @@ def test_a_process_that_really_dies(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch)
     with pytest.raises(chat.NothingToResume):  # 刚退出，还不能确定它已经停了
         world.resume()
-    monkeypatch.setattr(sessions_module, "ALIVE_S", 0)
+    monkeypatch.setattr(sessions_module, "ALIVE_S", -1)
     run = world.resume()
     assert run.answer == "答完" and world.looked == ["丙", "丁"] and len(run.steps) == 5
     assert world.memory.read("user.md") == ("- 喜欢简短的回答", 1)

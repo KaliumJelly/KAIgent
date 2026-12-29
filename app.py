@@ -10,7 +10,7 @@ import streamlit as st
 
 import manage
 from agent import settings, trash
-from agent.chat import chat
+from agent.chat import chat, resume
 from agent.loop import Event, Run
 from agent.memory import default_memory
 from agent.sessions import default_sessions
@@ -32,32 +32,63 @@ def backend() -> tuple[asyncio.AbstractEventLoop, Toolbox]:
     return loop, toolbox
 
 
-def ask(session_id: str, question: str) -> None:
+def answer(session_id: str, question: str | None = None) -> None:
+    """回答问题，或者不填 question，接着答没答完的那个；然后刷新页面，出错的话在刷新后显示原因。"""
+    st.session_state.pop("error", None)
+    try:
+        ask(session_id, question)
+    except Exception as exc:
+        st.session_state["error"] = (session_id, f"运行失败：{type(exc).__name__}: {exc}")
+    st.rerun()
+
+
+def ask(session_id: str, question: str | None) -> None:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
-    future = asyncio.run_coroutine_threadsafe(chat(session_id, question, toolbox, events.put), loop)
+    running = chat(session_id, question, toolbox, events.put) if question else resume(session_id, toolbox, events.put)
+    future = asyncio.run_coroutine_threadsafe(running, loop)
     future.add_done_callback(lambda _: events.put(None))
 
     live = st.empty()
     with live.container():
         status = st.status("正在查资料和思考", expanded=True)
-        answer, text = st.empty(), ""
+        body, text = st.empty(), ""
+        refresh_after_stop([])
         try:
-            while (event := events.get()) is not None:
-                if event["type"] == "tool":
+            while (event := next_event(events)) is not None:
+                if event["type"] == "waiting":
+                    pass
+                elif event["type"] == "tool":
                     status.markdown(f"**{event['name']}** `{event['arguments']}`")
                     text = ""
                 elif event["type"] == "restart":
                     text = ""
                 else:
                     text += event["text"]
-                answer.markdown(text)
+                body.markdown(text)
         finally:
             future.cancel()  # 用户中途停止时，后台也停下；已经结束的不受影响
     live.empty()
     future.result()  # 运行失败时在这里报错
     loop.call_soon_threadsafe(tidy_later)
+
+
+def next_event(events: queue.Queue[Event | None]) -> Event | None:
+    """最多等一秒，没有新内容也返回一次：页面只有在更新时，才会发现用户点了停止。"""
+    try:
+        return events.get(timeout=1)
+    except queue.Empty:
+        return {"type": "waiting"}
+
+
+@st.fragment(run_every=1)
+def refresh_after_stop(shown: list[bool]) -> None:
+    """用户点停止后页面不会自己刷新，由它来刷新，“继续”按钮才会出现。
+    回答期间定时刷新轮不到它，所以第二次运行就说明已经停了。"""
+    if shown:
+        st.rerun()
+    shown.append(True)
 
 
 def show(turn_id: int, run: Run) -> None:
@@ -95,6 +126,27 @@ def wait_for_tidying(turn_id: int) -> None:
     if sessions.tidy_result(turn_id) is not None:
         st.rerun()
     st.caption("正在整理记忆，可以接着提问")
+
+
+@st.fragment(run_every=2)
+def wait_for_stop(turn_id: int) -> None:
+    """正在别的页面里回答，或者刚停下、程序刚退出，还没确认停了。"""
+    if not sessions.is_running(turn_id):
+        st.rerun()
+    st.caption("正在回答；如果刚刚中断，稍等一会儿就可以继续")
+
+
+def offer_resume(session_id: str, turn_id: int) -> None:
+    if sessions.is_running(turn_id):
+        wait_for_stop(turn_id)
+        return
+    place = st.empty()
+    with place.container():
+        st.caption("这个问题没有答完，已经查到的资料都还在。可以继续，也可以直接问新的问题。")
+        clicked = st.button("继续", key=f"resume-{turn_id}", icon=":material/play_arrow:")
+    if clicked:
+        place.empty()
+        answer(session_id)
 
 
 backend()
@@ -141,16 +193,17 @@ for turn in turns:
             if settings.MEMORY_TIDY and turn.run.stop_reason != "compact":
                 waiting = turn is turns[-1] and sessions.tidy_result(turn.id) is None
                 (wait_for_tidying if waiting else show_tidied)(turn.id)
+        elif turn is turns[-1]:
+            offer_resume(session_id, turn.id)
         else:
-            st.caption("这个问题没有答完，可以重新问一次。")
+            st.caption("这个问题没有答完。")
+
+failed_session, error = st.session_state.get("error", (None, ""))
+if failed_session == session_id and error:
+    st.error(error)
 
 if question := st.chat_input("输入学习或研究问题，例如：解释一下 Transformer 的注意力机制"):
     st.chat_message("user").markdown(question)
     with st.chat_message("assistant"):
         st.query_params["session"] = session_id = session_id or uuid.uuid4().hex
-        try:
-            ask(session_id, question)
-        except Exception as exc:
-            st.error(f"运行失败：{type(exc).__name__}: {exc}")
-        else:
-            st.rerun()
+        answer(session_id, question)

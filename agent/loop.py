@@ -40,7 +40,10 @@ Always write the whole answer in the language of the user's latest question: Eng
 logger = logging.getLogger(__name__)
 
 COMPACT_COMMAND = "/compact"
-LIMIT_NOTICE = "上下文已经放不下更多资料，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。"
+LIMIT_NOTICES = {
+    "context_limit": "上下文已经放不下更多资料，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。",
+    "step_limit": "这个问题的步数已经用完，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。",
+}
 
 Message = dict[str, Any]
 # 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具，
@@ -70,7 +73,7 @@ class Run:
 
     answer: str = ""
     # answer：模型自己结束；compact：用户主动压缩，没有提问；
-    # context_limit：压缩后上下文仍然放不下；其他值是模型返回的 finish_reason，例如 length
+    # context_limit：压缩后上下文仍然放不下；step_limit：用满了 MAX_STEPS 步；其他值是模型返回的 finish_reason，例如 length
     stop_reason: str = "answer"
     elapsed_s: float = 0.0
     # 从提问到最终答案的第一个字
@@ -208,10 +211,12 @@ async def run_agent(
             if done := await compact():
                 compacted = done
                 save(compacted)
-            # 不限制步数和时间；只有压缩后仍然放不下，才让模型用已有资料作答。
+            # 压缩后仍然放不下，或者这是最后一步，就让模型用已有资料作答。
             limit = "context_limit" if context.overflowed else None
+            if not limit and len(run.steps) + 1 >= settings.MAX_STEPS:
+                limit = "step_limit"
             # 上限提示只在这一次请求里用，不留在历史里，否则下一个问题的模型会以为仍然不能用工具。
-            notice = [{"role": "user", "content": LIMIT_NOTICE}] if limit else []
+            notice = [{"role": "user", "content": LIMIT_NOTICES[limit]}] if limit else []
 
             step_started = time.perf_counter()
             run.first_text_s = None
