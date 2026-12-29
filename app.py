@@ -48,6 +48,8 @@ def ask(session_id: str, question: str) -> None:
                 if event["type"] == "tool":
                     status.markdown(f"**{event['name']}** `{event['arguments']}`")
                     text = ""
+                elif event["type"] == "restart":
+                    text = ""
                 else:
                     text += event["text"]
                 answer.markdown(text)

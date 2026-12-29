@@ -14,6 +14,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 MODEL = "deepseek-flash"
 MODEL_BASE_URL = "https://api.deepseek.com"
 MODEL_KEY = "DS_API"
+MODEL_RETRY_DELAYS_S = (1, 2, 4)  # 断线、限流和服务端错误时重试，每次等这么久
 MODEL_TIMEOUT_S = 300
 # 思考内容也算在内，设小了可能只有思考、没有正文。
 MODEL_MAX_TOKENS = 32768

@@ -208,5 +208,5 @@ def test_stream_is_put_back_together(monkeypatch):
 
 
 def test_broken_stream_is_not_taken_as_an_answer(monkeypatch):
-    with pytest.raises(RuntimeError, match="断开"):
+    with pytest.raises(loop.Broken, match="断开"):
         stream_from(monkeypatch, chunk(content="说到一半"))

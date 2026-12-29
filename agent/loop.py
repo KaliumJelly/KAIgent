@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any, Protocol
 
-from openai import AsyncOpenAI
+import httpx
+from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 
 from agent import settings
 from agent.compaction import HISTORY_READ, Compaction, Compactor
@@ -35,11 +37,14 @@ LANGUAGE_RULE = """
 Always write the whole answer in the language of the user's latest question: English question, English answer.
 """
 
+logger = logging.getLogger(__name__)
+
 COMPACT_COMMAND = "/compact"
 LIMIT_NOTICE = "上下文已经放不下更多资料，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。"
 
 Message = dict[str, Any]
-# 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具。
+# 运行中的事件：{"type": "text", "text"} 是一段正文，{"type": "tool", "name", "arguments"} 是开始调用一个工具，
+# {"type": "restart"} 是回复写到一半断了，要重新生成，这次回复已经显示的正文作废。
 # 正文后面又出现 tool，说明那段正文只是过程说明，不是最终答案。
 Event = dict[str, Any]
 
@@ -169,6 +174,10 @@ async def run_agent(
             run.first_text_s = round(time.perf_counter() - started, 2)
         on_event({"type": "text", "text": text})
 
+    def on_restart() -> None:
+        run.first_text_s = None
+        on_event({"type": "restart"})
+
     async def run_tools(calls: list[dict[str, Any]], finished: dict[int, dict[str, Any]]) -> None:
         step = len(run.steps) - 1
 
@@ -206,8 +215,8 @@ async def run_agent(
 
             step_started = time.perf_counter()
             run.first_text_s = None
-            reply, finish_reason, usage, ttft_s = await complete(
-                [{"role": "system", "content": system}, *run.messages, *notice], schemas, not limit, on_text
+            reply, finish_reason, usage, ttft_s = await _ask(
+                [{"role": "system", "content": system}, *run.messages, *notice], schemas, not limit, on_text, on_restart
             )
             context.add_reply(reply, usage)
             step = {
@@ -246,11 +255,47 @@ async def _summarize(messages: list[Message], schemas: list[dict[str, Any]]) -> 
     """写摘要。系统提示词和工具说明都和平时一样，这样才能用上前面的缓存；模型仍去调用工具时，禁用工具再要求一次。"""
     spent = {"input": 0, "cached": 0, "output": 0}
     for allow_tools in (True, False):
-        reply, finish_reason, usage, _ = await complete(messages, schemas, allow_tools)
+        reply, finish_reason, usage, _ = await _ask(messages, schemas, allow_tools)
         spent = {key: spent[key] + usage.get(key, 0) for key in spent}
         if finish_reason == "stop" and reply["content"].strip():
             return reply["content"].strip(), spent
     raise RuntimeError(f"没有得到完整的摘要，结束原因是 {finish_reason}")
+
+
+async def _ask(
+    messages: list[Message],
+    schemas: list[dict[str, Any]],
+    allow_tools: bool,
+    on_text: Callable[[str], None] = lambda text: None,
+    on_restart: Callable[[], None] = lambda: None,
+) -> tuple[Message, str, dict[str, int], float]:
+    """请求一次模型，断线、限流和服务端错误会重试。回复写到一半断了就整段重新生成：让模型接着写，偶尔会重复一行或写坏表格。"""
+    shown = False
+
+    def show(text: str) -> None:
+        nonlocal shown
+        shown = True
+        on_text(text)
+
+    delays = [*settings.MODEL_RETRY_DELAYS_S]
+    while True:
+        try:
+            return await complete(messages, schemas, allow_tools, show)
+        except Exception as exc:
+            if not delays or not _can_retry(exc):
+                raise
+            logger.warning("模型请求失败，%s 秒后重试：%s: %s", delays[0], type(exc).__name__, exc)
+        if shown:
+            on_restart()
+            shown = False
+        await asyncio.sleep(delays.pop(0))
+
+
+def _can_retry(error: BaseException) -> bool:
+    """密钥错误、余额不足、参数错误这些，重试也没用。"""
+    if isinstance(error, APIStatusError):
+        return error.status_code in (408, 429) or error.status_code >= 500
+    return isinstance(error, (Broken, APIConnectionError, APIError, httpx.TransportError))
 
 
 async def _run_tool(
@@ -287,7 +332,12 @@ def _client() -> AsyncOpenAI:
         api_key=settings.require_key(settings.MODEL_KEY),
         base_url=settings.MODEL_BASE_URL,
         timeout=settings.MODEL_TIMEOUT_S,
+        max_retries=0,  # 由 _ask 统一重试，免得两边的次数相乘
     )
+
+
+class Broken(RuntimeError):
+    """流没有报错，但回复没有结束就停了。"""
 
 
 async def complete(
@@ -332,7 +382,7 @@ async def complete(
                     call["function"]["name"] += part.function.name or ""
                     call["function"]["arguments"] += part.function.arguments or ""
         if finish_reason is None or usage is None:
-            raise RuntimeError("模型的回复中途断开了")
+            raise Broken("模型的回复中途断开了")
 
         message: Message = {"role": "assistant", "content": "".join(text)}
         # DeepSeek 要求在带工具的多轮请求里传回 reasoning_content；已经答完的问题，压缩时会删掉。
