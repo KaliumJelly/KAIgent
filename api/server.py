@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from weakref import WeakValueDictionary
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -20,11 +20,11 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from agent import settings
 from agent.harness import trash
 from agent.harness.chat import SessionDeleted, chat
 from agent.harness.tidy import tidy_later, tidy_on_start
 from agent.harness.toolbox import open_toolbox
+from agent.llm import models
 from agent.runtime.loop import Event
 
 logger = logging.getLogger("kaigent.api")
@@ -41,7 +41,7 @@ TASKS: OrderedDict[str, asyncio.Task[dict[str, Any]]] = OrderedDict()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    settings.require_key(settings.MODEL_KEY)  # 缺 key 时启动就报错，不等到第一个请求
+    models.current().key()  # 模型配置不对、缺 key 时启动就报错，不等到第一个请求
     app.state.toolbox = open_toolbox()
     await app.state.toolbox.schemas()  # 先连好知识库，第一个请求不用等；连不上时只记录警告
     trash.clean()
@@ -75,6 +75,8 @@ class QueryRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     # 不填就开始新会话；带上返回的 session_id 可以接着问。
     session_id: str | None = None
+    # 思考等级，不填就用 models.toml 里的。模型不支持的会换成最接近的。
+    thinking: Literal["default", "off", "low", "medium", "high", "max"] | None = None
 
 
 class QueryResponse(BaseModel):
@@ -99,12 +101,12 @@ def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
 
 
 async def _answer(
-    question: str, session_id: str | None, on_event: Callable[[Event], None] = lambda event: None
+    payload: QueryRequest, on_event: Callable[[Event], None] = lambda event: None
 ) -> dict[str, Any]:
-    session_id = session_id or uuid.uuid4().hex
+    session_id = payload.session_id or uuid.uuid4().hex
     # 同一会话的问题按顺序处理，不同会话互不等待。
     async with LOCKS.setdefault(session_id, asyncio.Lock()):
-        run = await chat(session_id, question, app.state.toolbox, on_event)
+        run = await chat(session_id, payload.question, app.state.toolbox, on_event, thinking=payload.thinking)
     tidy_later()
     return {
         "answer": run.answer,
@@ -123,13 +125,13 @@ async def health() -> dict[str, str]:
 @limiter.limit(RATE_LIMIT)
 async def query(request: Request, payload: QueryRequest) -> dict[str, Any]:
     """等 Agent 运行完再返回。"""
-    return await _answer(payload.question, payload.session_id)
+    return await _answer(payload)
 
 
-async def _events(question: str, session_id: str | None) -> AsyncGenerator[str, None]:
+async def _events(payload: QueryRequest) -> AsyncGenerator[str, None]:
     """依次发送 text、tool、restart 事件，最后是 done 或 error。客户端断开时停止运行。"""
     queue: asyncio.Queue[Event | None] = asyncio.Queue()
-    task = asyncio.create_task(_answer(question, session_id, queue.put_nowait))
+    task = asyncio.create_task(_answer(payload, queue.put_nowait))
     task.add_done_callback(lambda _: queue.put_nowait(None))
 
     def line(event: Event) -> str:
@@ -151,7 +153,7 @@ async def _events(question: str, session_id: str | None) -> AsyncGenerator[str, 
 @limiter.limit(RATE_LIMIT)
 async def query_stream(request: Request, payload: QueryRequest) -> StreamingResponse:
     """用 SSE 实时返回工具调用和正文。"""
-    events = _events(payload.question, payload.session_id)
+    events = _events(payload)
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
@@ -160,7 +162,7 @@ async def query_stream(request: Request, payload: QueryRequest) -> StreamingResp
 async def query_async(request: Request, payload: QueryRequest) -> dict[str, str]:
     """立即返回 task_id，在后台运行 Agent。"""
     task_id = uuid.uuid4().hex
-    _keep(TASKS, task_id, asyncio.create_task(_answer(payload.question, payload.session_id)))
+    _keep(TASKS, task_id, asyncio.create_task(_answer(payload)))
     return {"task_id": task_id}
 
 

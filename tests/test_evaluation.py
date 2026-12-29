@@ -64,7 +64,7 @@ def test_unanswerable_questions_only_see_the_knowledge_base():
 
 
 def test_multi_turn_keeps_history(monkeypatch):
-    async def complete(messages, schemas, allow_tools, on_text):
+    async def complete(messages, schemas, allow_tools, on_event, thinking):
         users = sum(message["role"] == "user" for message in messages)
         return {"role": "assistant", "content": f"第{users}轮"}, "stop", {"input": 1, "output": 1}, 0.0
 

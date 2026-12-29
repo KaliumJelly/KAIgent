@@ -7,7 +7,9 @@ import pytest
 from agent import settings
 from agent.harness import prompts, runner
 from agent.harness.toolbox import Toolbox
+from agent.llm import openai_chat
 from agent.llm import client as llm
+from agent.llm.types import Broken, TextDelta
 
 
 def call(name, arguments="{}", id="c1"):
@@ -41,11 +43,11 @@ def model(monkeypatch):
     def install(respond):
         seen = []
 
-        async def complete(messages, schemas, allow_tools, on_text=lambda text: None):
+        async def complete(messages, schemas, allow_tools, on_event=lambda event: None, thinking=None):
             seen.append((list(messages), allow_tools))
             reply = respond(messages, allow_tools)
             if reply["content"]:
-                on_text(reply["content"])
+                on_event(TextDelta(reply["content"]))
             return reply, "tool_calls" if reply.get("tool_calls") else "stop", {"input": 1, "output": 1}, 0.0
 
         monkeypatch.setattr(llm, "complete", complete)
@@ -183,9 +185,9 @@ def stream_from(monkeypatch, *chunks):
         return chunks_()
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    monkeypatch.setattr(llm, "_client", lambda: client)
+    monkeypatch.setattr(openai_chat, "_client", lambda *args: client)
     seen = []
-    return asyncio.run(llm.complete([{"role": "user", "content": "问题"}], [], on_text=seen.append)), seen
+    return asyncio.run(llm.complete([{"role": "user", "content": "问题"}], [], on_event=seen.append)), [event.text for event in seen if isinstance(event, TextDelta)]
 
 
 def test_stream_is_put_back_together(monkeypatch):
@@ -214,5 +216,5 @@ def test_stream_is_put_back_together(monkeypatch):
 
 
 def test_broken_stream_is_not_taken_as_an_answer(monkeypatch):
-    with pytest.raises(llm.Broken, match="断开"):
+    with pytest.raises(Broken, match="断开"):
         stream_from(monkeypatch, chunk(content="说到一半"))

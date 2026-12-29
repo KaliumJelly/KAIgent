@@ -11,7 +11,9 @@ from agent.harness.compaction import HISTORY_READ, Compaction, Compactor
 from agent.harness.rules import RULES
 from agent.harness.store import Store, default_store
 from agent.harness.toolbox import Toolbox
-from agent.llm.client import Message, ask
+from agent.llm import models
+from agent.llm.client import ask
+from agent.llm.types import Message
 from agent.runtime.loop import Event, Progress, Run, Saver, run_loop
 
 COMPACT_COMMAND = "/compact"
@@ -101,7 +103,7 @@ async def run_agent(
     toolbox: Toolbox,
     history: list[Message] | None = None,
     on_event: Callable[[Event], None] = lambda event: None,
-    compaction: Compaction = Compaction(),
+    compaction: Compaction | None = None,
     store: Store | None = None,
     token_scale: float = 1.0,
     extras: Sequence[Extra] = (),
@@ -109,10 +111,13 @@ async def run_agent(
     resume: Progress | None = None,
     open_from: int | None = None,
     permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
+    thinking: str | None = None,
 ) -> Run:
     """回答一个问题。填了 resume 就从停下的地方接着跑，不再看 history 和 token_scale。
     history 里最后一个问题没答完时，open_from 是它的位置，它的资料暂时不折叠。
-    permit 说明第几步的第几个工具能不能执行，见 permission.py；要等用户决定时抛出 NeedsApproval。"""
+    permit 说明第几步的第几个工具能不能执行，见 permission.py；要等用户决定时抛出 NeedsApproval。
+    thinking 是思考等级，不填就用 models.toml 里的；写摘要时总是用 default。"""
+    level = models.current().level(thinking)
     started = time.perf_counter() - (resume.run.elapsed_s if resume else 0)
     schemas = await toolbox.schemas()
     for extra in extras:
@@ -126,7 +131,7 @@ async def run_agent(
         if not manual:
             messages.append({"role": "user", "content": question})
     context = PromptedContext(
-        compaction, store or default_store(), messages, position, toolbox, extras, schemas, token_scale, open_from
+        compaction or Compaction(), store or default_store(), messages, position, toolbox, extras, schemas, token_scale, open_from
     )
     if manual:
         return await _compact_now(context, started)
@@ -139,7 +144,7 @@ async def run_agent(
         return toolbox.call(name, arguments)
 
     return await run_loop(
-        question, context, context.schemas, call_tool, RULES, prompts.LIMIT_NOTICES, on_event, saver, resume, permit, started
+        question, context, context.schemas, call_tool, RULES, prompts.LIMIT_NOTICES, on_event, saver, resume, permit, started, level
     )
 
 

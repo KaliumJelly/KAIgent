@@ -10,7 +10,7 @@ import pytest
 from agent import settings
 from agent.harness import chat, prompts, runner, tidy
 from agent.harness.sessions import Sessions
-from agent.llm import client as llm
+from agent.llm import client as llm, models
 from benchmarks.browsecomp_plus import run as running
 from benchmarks.browsecomp_plus.judge import cost
 from benchmarks.longmemeval import judge as judging
@@ -67,7 +67,8 @@ def start(monkeypatch, tmp_path):
         (llm, ("complete",)),
         (chat, ("datetime", "default_store", "default_sessions", "default_memory")),
         (tidy, ("TIMEOUT_S", "default_sessions", "default_memory")),
-        (settings, ("MODEL", "MODEL_BASE_URL", "MODEL_KEY", "MEMORY_TIDY")),
+        (settings, ("MEMORY_TIDY",)),
+        (models, ("_current",)),
         (running, ("monitor",)),
     ):
         for name in names:
@@ -82,7 +83,7 @@ def start(monkeypatch, tmp_path):
     monkeypatch.setattr(judging, "judge", judge)
 
     def run(respond=remember, modes=("memory", "search", "full"), budget=100.0, name="t"):
-        async def complete(messages, schemas, allow_tools=True, on_text=lambda text: None):
+        async def complete(messages, schemas, allow_tools=True, on_event=lambda event: None, thinking=None):
             seen.append((list(messages), schemas))
             text, tool, arguments = respond(messages)
             reply = says("assistant", text)

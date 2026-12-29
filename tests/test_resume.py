@@ -16,6 +16,7 @@ from agent.harness.memory import Memory
 from agent.harness.sessions import Sessions
 from agent.harness.store import Store
 from agent.llm import client as llm
+from agent.llm.types import Broken, TextDelta
 from tests.test_loop import FakeToolbox, call, says
 
 QUOTE = "记住我喜欢简短的回答"
@@ -65,13 +66,13 @@ class World:
         if self.moments == self.kill_at:
             raise Killed
 
-    async def complete(self, messages, schemas, allow_tools, on_text=lambda text: None):
+    async def complete(self, messages, schemas, allow_tools, on_event=lambda event: None, thinking=None):
         self.moment()
         self.asked.append(list(messages))
         reply = self.respond(messages[1:])
         self.moment()
         if reply["content"]:
-            on_text(reply["content"])
+            on_event(TextDelta(reply["content"]))
         return reply, "tool_calls" if reply.get("tool_calls") else "stop", {"input": 1, "output": 1}, 0.0
 
     async def lookup(self, key, size=10):
@@ -183,7 +184,7 @@ def test_steps_add_up_across_resumes(world, monkeypatch):
     def respond(messages):
         if len(world.asked) in (2, 3):
             failures.append(1)
-            raise llm.Broken
+            raise Broken
         return says("只查到这些") if messages[-1]["content"] == prompts.LIMIT_NOTICES["step_limit"] else plan(messages)
 
     async def lookup(key, size=10):

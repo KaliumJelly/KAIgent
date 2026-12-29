@@ -13,6 +13,8 @@ services:
         required: false
     environment:
       DS_API:
+      ANTHROPIC_API_KEY:
+      KAIGENT_MODEL:
       GITHUB_TOKEN:
       KAISTUDY_URL: http://kaistudy:8765/mcp
       KAIGENT_FILES_DIR: /app/files
@@ -20,6 +22,7 @@ services:
       PHOENIX_ENDPOINT: http://phoenix:6006/v1/traces
     volumes:
       - ./data:/app/data
+      - ./models.toml:/app/models.toml:ro
       - ${KAIGENT_FILES_DIR:-./data/files}:/app/files
     # 知识库没启动好也能提问，好了以后自动接上
     depends_on:

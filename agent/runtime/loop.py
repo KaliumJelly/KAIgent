@@ -11,7 +11,9 @@ from functools import partial
 from typing import Any, Protocol
 
 from agent import settings
-from agent.llm.client import Message, ask
+from agent.llm import models
+from agent.llm.client import ask
+from agent.llm.types import Message, StreamEvent, TextDelta
 from agent.runtime.executor import Rule, execute, review, run_in_order
 from agent.trace import span
 
@@ -107,11 +109,12 @@ async def run_loop(
     resume: Progress | None = None,
     permit: Callable[[int, int, str], str] = lambda step, number, name: "unattended",
     started: float | None = None,
+    thinking: str = models.DEFAULT,
 ) -> Run:
     """回答一个问题，它已经放进 context。填了 resume 就从停下的地方接着跑。
     call_tool 执行一个工具；rules 说明每个工具怎么执行；notices 是到上限时给模型的提示。
     permit 说明第几步的第几个工具能不能执行；要等用户决定时抛出 NeedsApproval。
-    started 是开始计时的时刻，不填就从现在算起。"""
+    started 是开始计时的时刻，不填就从现在算起；thinking 是思考等级，见 llm/models.py。"""
     started = time.perf_counter() if started is None else started
     messages = context.messages
     run = Run(tools=[schema["function"]["name"] for schema in schemas], messages=messages)
@@ -124,10 +127,12 @@ async def run_loop(
         if saver:
             saver.save(Progress(run, context.question, context.open_from, compacted))
 
-    def on_text(text: str) -> None:
+    def on_stream(event: StreamEvent) -> None:
+        if not isinstance(event, TextDelta):
+            return
         if run.first_text_s is None:
             run.first_text_s = round(time.perf_counter() - started, 2)
-        on_event({"type": "text", "text": text})
+        on_event({"type": "text", "text": event.text})
 
     def on_restart() -> None:
         run.first_text_s = None
@@ -180,7 +185,9 @@ async def run_loop(
 
             step_started = time.perf_counter()
             run.first_text_s = None
-            reply, finish_reason, usage, ttft_s = await ask([*context.request(), *notice], schemas, not limit, on_text, on_restart)
+            reply, finish_reason, usage, ttft_s = await ask(
+                [*context.request(), *notice], schemas, not limit, on_stream, on_restart, thinking
+            )
             context.add_reply(reply, usage)
             step = {
                 "model_s": round(time.perf_counter() - step_started, 2),

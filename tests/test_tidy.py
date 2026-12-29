@@ -201,7 +201,7 @@ def test_it_can_be_turned_off(model, monkeypatch, sessions):  # noqa: F811
 
 
 def test_answers_do_not_wait_for_tidying(monkeypatch, sessions):
-    async def complete(messages, schemas, allow_tools=True, on_text=lambda text: None):
+    async def complete(messages, schemas, allow_tools=True, on_event=lambda event: None, thinking=None):
         if messages[-1]["content"].startswith("现在不是回答问题"):
             await asyncio.sleep(0.5)
         return says("好"), "stop", {"input": 1, "cached": 0, "output": 1}, 0.0

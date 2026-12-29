@@ -91,13 +91,27 @@ def test_leaving_the_stream_stops_the_run(monkeypatch):
     monkeypatch.setattr(server.app.state, "toolbox", None, raising=False)
 
     async def leave_early():
-        events = server._events("问题", None)
+        events = server._events(server.QueryRequest(question="问题"))
         await anext(events)
         await events.aclose()
         await asyncio.sleep(0)
 
     asyncio.run(leave_early())
     assert stopped == ["问题"]
+
+
+def test_thinking_level_is_passed_on(client, monkeypatch):
+    levels = []
+
+    async def run_agent(question, toolbox, history, on_event, thinking=None, **options):
+        levels.append(thinking)
+        return Run("好", messages=[])
+
+    monkeypatch.setattr(chat, "run_agent", run_agent)
+    for body in ({}, {"thinking": "high"}):
+        assert client.post("/query", json={"question": "问题", **body}).status_code == 200
+    assert levels == [None, "high"]
+    assert client.post("/query", json={"question": "问题", "thinking": "ultra"}).status_code == 422
 
 
 def test_async_query(client):

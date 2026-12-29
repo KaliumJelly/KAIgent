@@ -12,12 +12,13 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agent import settings
 from agent.harness.store import Store
 from agent.harness.tools.page import read_part
+from agent.llm import models
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ HISTORY_SCHEMA = {
     },
 }
 
+REASONING = ("reasoning_content", "thinking_blocks")  # 思考过程，各家的写法不同
 NOTE_HEAD = "[已归档]"
 SUMMARY_HEAD = "[会话摘要]"
 # 模型写摘要时会用自己的格式引用 id，所以只认编号本身。
@@ -96,7 +98,7 @@ class Compaction:
     """
 
     strategy: Literal["none", "lazy", "aggressive"] = settings.COMPACT_STRATEGY
-    window: int = settings.CONTEXT_WINDOW
+    window: int = field(default_factory=lambda: models.current().window)
     trigger: float = settings.COMPACT_TRIGGER
     target: float = settings.COMPACT_TARGET
     full_trigger: float = settings.COMPACT_FULL_TRIGGER
@@ -316,8 +318,8 @@ class Compactor:
                 self._replace(index, {**message, "tool_call_id": renamed[message["tool_call_id"]]})
             elif message["role"] == "assistant":
                 renamed = {}
-                if message.get("reasoning_content"):
-                    kept = {key: value for key, value in message.items() if key != "reasoning_content"}
+                if any(message.get(key) for key in REASONING):
+                    kept = {key: value for key, value in message.items() if key not in REASONING}
                     if calls := message.get("tool_calls"):
                         renamed = {call["id"]: f"call_{uuid.uuid4().hex}" for call in calls}
                         kept["tool_calls"] = [{**call, "id": renamed[call["id"]]} for call in calls]
@@ -340,6 +342,7 @@ def estimate_tokens(text: str) -> int:
 
 def _message_tokens(message: Message) -> int:
     parts = [message.get("content") or "", message.get("reasoning_content") or ""]
+    parts += [block.get("thinking") or "" for block in (message.get("thinking_blocks") or {}).get("blocks", [])]
     parts += [call["function"]["name"] + call["function"]["arguments"] for call in message.get("tool_calls") or []]
     return MESSAGE_TOKENS + sum(map(estimate_tokens, parts))
 

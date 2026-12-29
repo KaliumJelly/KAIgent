@@ -1,0 +1,44 @@
+# KAIgent 用哪个模型。改完要重启。也可以用环境变量 KAIGENT_MODEL 选下面的一个。
+#
+# protocol          接口：openai（Chat Completions，各家兼容的都算）或 anthropic（Messages）
+# base_url          接口地址
+# key_env           密钥在哪个环境变量里。密钥本身不要写在这个文件里
+# model             模型名
+# window            上下文窗口有多少 token，压缩的阈值按它计算
+# default_thinking  思考等级：default、off、low、medium、high、max。不写就是 default，不发送任何思考参数
+# thinking          每个等级要在请求里加什么参数，照各家文档写。没写的等级就是不支持，会换成最接近的
+#
+# 只用于 openai 接口，需要时才写：
+# replay_reasoning  以前的 reasoning_content 要不要传回去，DeepSeek 要
+# max_tokens_field  限制回复长度的参数名，默认 max_tokens，有的模型只认 max_completion_tokens
+
+default = "deepseek"
+
+# DeepSeek 官方接口，deepseek-flash 对应 V4.1 Flash。medium 在它那里等于 high，所以没有写。
+[models.deepseek]
+protocol = "openai"
+base_url = "https://api.deepseek.com"
+key_env = "DS_API"
+model = "deepseek-flash"
+window = 1_000_000
+replay_reasoning = true
+
+[models.deepseek.thinking]
+off = { thinking = { type = "disabled" } }
+low = { thinking = { type = "enabled" }, reasoning_effort = "low" }
+high = { thinking = { type = "enabled" }, reasoning_effort = "high" }
+max = { thinking = { type = "enabled" }, reasoning_effort = "max" }
+
+# Claude。这个模型不能关掉思考，所以没有 off。
+[models.claude]
+protocol = "anthropic"
+base_url = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+model = "claude-opus-5-6"
+window = 1_000_000
+
+[models.claude.thinking]
+low = { output_config = { effort = "low" } }
+medium = { output_config = { effort = "medium" } }
+high = { output_config = { effort = "high" } }
+max = { output_config = { effort = "max" } }

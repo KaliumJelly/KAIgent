@@ -553,7 +553,7 @@ def fake_model(seconds: float) -> tuple[Any, Any]:
     """演示用的假模型和假判分，不联网。每题搜两次再回答，费用很小。"""
     words = "river town music bridge museum harbor garden railway poet market".split()
 
-    async def complete(messages: Any, schemas: Any, allow_tools: bool = True, on_text: Any = lambda text: None) -> Any:
+    async def complete(messages: Any, schemas: Any, allow_tools: bool = True, on_event: Any = lambda event: None, thinking: Any = None) -> Any:
         await asyncio.sleep(random.uniform(0.5, 1.5) * seconds)
         size = sum(len(message.get("content") or "") for message in messages) // 4
         usage = {"input": size, "cached": round(size * 0.95), "output": 200}

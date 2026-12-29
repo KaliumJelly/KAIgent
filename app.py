@@ -19,6 +19,7 @@ from agent.harness.sessions import Turn, default_sessions
 from agent.harness.tidy import tidy_later, tidy_on_start
 from agent.harness.toolbox import Toolbox, open_toolbox
 from agent.harness.tools import files
+from agent.llm import models
 from agent.runtime.loop import Event, NeedsApproval, Run
 
 st.set_page_config(page_title="KAIgent", page_icon="🧠", layout="wide")
@@ -258,7 +259,7 @@ if managing:
     st.stop()
 
 st.title("🧠 KAIgent")
-st.caption(f"{settings.MODEL} · 知识库、网页和论文搜索")
+st.caption(f"{models.current().model} · 知识库、网页和论文搜索")
 
 if session_id and sessions.is_deleted(session_id):
     st.info("这个会话在回收站里，恢复后才能接着聊。")

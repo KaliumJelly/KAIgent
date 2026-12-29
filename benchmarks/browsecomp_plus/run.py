@@ -25,12 +25,13 @@ from typing import Any
 
 os.environ["TRACE_ENABLED"] = "false"  # 自己保存完整记录，不需要 Phoenix
 
-from agent import settings
 from agent.harness import prompts, runner
 from agent.harness.compaction import HISTORY_READ, SUMMARY_PROMPT, Compaction, Compactor
 from agent.harness.knowledge import KnowledgeBase
 from agent.harness.store import Store
-from agent.llm import client as llm
+from agent.llm import client as llm, models
+from agent.llm.models import Model
+from agent.llm.types import Message
 from agent.runtime import loop
 from benchmarks.browsecomp_plus.retrieval import (
     DATASETS, HERE, MAX_SAME_SEARCH, OFFICIAL_REPO, LargeMessages, SearchToolbox, TrialStopped, bm25_server,
@@ -75,7 +76,7 @@ class LowCache(TrialStopped):
 class RequestLimit(RuntimeError):
     """这道题用完了请求次数。只结束这一题，其他题照常继续。messages 是到这时为止的对话。"""
 
-    def __init__(self, messages: list[llm.Message]):
+    def __init__(self, messages: list[Message]):
         super().__init__("用完了请求次数")
         self.messages = messages
 
@@ -144,7 +145,7 @@ _recorder: contextvars.ContextVar[Recorder] = contextvars.ContextVar("recorder")
 def recorded(complete: Any) -> Any:
     """在模型请求外面加上记录和重试。回复中途断开时，整个请求重发一次。"""
 
-    async def wrapper(messages: Any, schemas: Any, allow_tools: bool = True, on_text: Any = lambda text: None) -> Any:
+    async def wrapper(messages: Any, schemas: Any, allow_tools: bool = True, on_event: Any = lambda event: None, thinking: Any = None) -> Any:
         recorder = _recorder.get()
         summary = messages[-1]["role"] == "user" and messages[-1]["content"].startswith(SUMMARY_START)
         if not summary and recorder.used_up:
@@ -155,7 +156,7 @@ def recorded(complete: Any) -> Any:
             await monitor.before(recorder)
             started = time.perf_counter()
             try:
-                reply, finish_reason, usage, ttft_s = await complete(messages, schemas, allow_tools, on_text)
+                reply, finish_reason, usage, ttft_s = await complete(messages, schemas, allow_tools, on_event, thinking)
                 break
             except Exception as exc:
                 recorder.errors.append(f"第 {len(recorder.requests) + 1} 次请求：{type(exc).__name__}: {exc}"[:500])
@@ -190,7 +191,7 @@ def use_gateway(complete: Any = None) -> None:
     complete 用来换成假模型，只在演示和测试时传。
     """
     os.environ["MAGPIE_KEY"] = GATEWAY_KEY
-    settings.MODEL, settings.MODEL_BASE_URL, settings.MODEL_KEY = MODEL, GATEWAY, "MAGPIE_KEY"
+    models.use(Model("benchmark", "openai", GATEWAY, "MAGPIE_KEY", MODEL, POLICY["window"], replay_reasoning=True))
     prompts.SYSTEM_PROMPT = prompts.LANGUAGE_RULE = ""
     llm.complete = recorded(complete or llm.complete)
     runner.Compactor = RecordedCompactor
@@ -220,7 +221,7 @@ async def answer(
     store: Store,
     max_requests: int = MAX_REQUESTS,
     max_context: int | None = MAX_CONTEXT,
-    history: list[llm.Message] | None = None,
+    history: list[Message] | None = None,
     token_scale: float = 1.0,
 ) -> tuple[dict[str, Any], dict[str, Any], Exception | None]:
     """回答一道题，返回完整记录、带到下一题的内容（历史和长度的校准比例）和错误。

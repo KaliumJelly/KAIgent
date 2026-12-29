@@ -5,12 +5,14 @@ import pytest
 # 测试不受本机 .env 影响：不导出 Trace，也不需要真实的 key。
 os.environ["TRACE_ENABLED"] = "false"
 os.environ["DS_API"] = "test"
+os.environ["KAIGENT_MODEL"] = ""
 
 from agent import settings
 from agent.harness import chat, runner, tidy, trash
 from agent.harness.memory import Memory
 from agent.harness.sessions import Sessions
 from agent.harness.store import Store
+from agent.llm import models
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +26,7 @@ def memory_store(monkeypatch, tmp_path):
     for module in (chat, tidy, trash):
         monkeypatch.setattr(module, "default_sessions", lambda: sessions)
         monkeypatch.setattr(module, "default_memory", lambda: memory)
+    monkeypatch.setattr(models, "_current", None)  # 重新读配置，测试里换的模型不影响别的测试
     monkeypatch.setattr(settings, "FILES_DIR", tmp_path / "files")
     monkeypatch.setattr(settings, "MEMORY_TIDY", False)  # 要测的地方再打开
     return store
