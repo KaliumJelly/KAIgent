@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 SYSTEM_PROMPT = """\
 你是 KAIgent，一个学习与研究助手，帮用户查资料、回答问题。
@@ -25,6 +26,15 @@ LIMIT_NOTICES = {
     "context_limit": "上下文已经放不下更多资料，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。",
     "step_limit": "这个问题的步数已经用完，不能再调用工具。请根据已经查到的内容直接回答，并说明还缺什么。",
 }
+
+# 用户在回答过程中发来的话，前面加上这段说明再交给模型。压缩和历史记录也靠它认出插话。
+STEER_HEAD = "[中途补充] 这是用户在你回答过程中发来的。按它调整接下来的做法；除非它这么要求，原来的问题仍然要答完。\n\n"
+
+
+def steered(messages: list[dict[str, Any]]) -> list[str]:
+    """这些消息里的插话，去掉说明，只留原话。"""
+    found = [message["content"] for message in messages if message["role"] == "user"]
+    return [text.removeprefix(STEER_HEAD) for text in found if text.startswith(STEER_HEAD)]
 
 
 def system_prompt(instructions: str, extras: list[str]) -> str:

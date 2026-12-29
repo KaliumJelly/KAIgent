@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent.harness import chat
+from agent.harness.runs import Runs
 from agent.harness.sessions import Sessions
 from agent.harness.toolbox import Toolbox
 from agent.runtime.loop import Run
@@ -15,9 +16,11 @@ from api import server
 
 @pytest.fixture
 def client(monkeypatch):
-    async def run_agent(question, toolbox, history, on_event, **options):
-        on_event({"type": "text", "text": question})
-        await asyncio.sleep(0.05)
+    pace = {"慢": 0.5}  # 要在回答期间做别的事的测试，用这个开头的问题
+
+    async def run_agent(question, toolbox, history, control, **options):
+        control.emit("text", text=question)
+        await asyncio.sleep(pace.get(question[0], 0.05))
         if question == "出错":
             raise RuntimeError("内部细节")
         messages = [*history, {"role": "user", "content": question}]
@@ -69,8 +72,9 @@ def stream(client, question):
 
 
 def test_stream_ends_with_the_result_or_an_error(client):
-    text, done = stream(client, "问题")
-    assert text == {"type": "text", "text": "问题"}
+    *events, done = stream(client, "问题")
+    assert [(event["seq"], event["type"]) for event in events] == [(1, "run_start"), (2, "text"), (3, "run_end")]
+    assert events[1]["text"] == "问题" and len({event["run"] for event in events}) == 1
     assert done["type"] == "done" and done["answer"] == "问题"
     assert ask(client, "再问", session_id=done["session_id"]).json()["answer"] == "问题|再问"
     assert stream(client, "出错")[-1] == {"type": "error", "detail": "RuntimeError"}
@@ -79,8 +83,8 @@ def test_stream_ends_with_the_result_or_an_error(client):
 def test_leaving_the_stream_stops_the_run(monkeypatch):
     stopped = []
 
-    async def run_agent(question, toolbox, history, on_event, **options):
-        on_event({"type": "text", "text": "开始"})
+    async def run_agent(question, toolbox, history, control, **options):
+        control.emit("text", text="开始")
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
@@ -88,13 +92,13 @@ def test_leaving_the_stream_stops_the_run(monkeypatch):
             raise
 
     monkeypatch.setattr(chat, "run_agent", run_agent)
-    monkeypatch.setattr(server.app.state, "toolbox", None, raising=False)
+    monkeypatch.setattr(server.app.state, "runs", Runs(None), raising=False)
 
     async def leave_early():
         events = server._events(server.QueryRequest(question="问题"))
-        await anext(events)
+        assert '"run_start"' in await anext(events) and '"开始"' in await anext(events)
         await events.aclose()
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
 
     asyncio.run(leave_early())
     assert stopped == ["问题"]
@@ -103,7 +107,7 @@ def test_leaving_the_stream_stops_the_run(monkeypatch):
 def test_thinking_level_is_passed_on(client, monkeypatch):
     levels = []
 
-    async def run_agent(question, toolbox, history, on_event, thinking=None, **options):
+    async def run_agent(question, toolbox, history, control, thinking=None, **options):
         levels.append(thinking)
         return Run("好", messages=[])
 
@@ -112,6 +116,57 @@ def test_thinking_level_is_passed_on(client, monkeypatch):
         assert client.post("/query", json={"question": "问题", **body}).status_code == 200
     assert levels == [None, "high"]
     assert client.post("/query", json={"question": "问题", "thinking": "ultra"}).status_code == 422
+
+
+def events(client, session_id):
+    with client.stream("GET", f"/runs/{session_id}/events") as response:
+        return [json.loads(line.removeprefix("data: ")) for line in response.iter_lines() if line]
+
+
+def test_background_runs(client, monkeypatch):
+    monkeypatch.setattr(server, "default_sessions", chat.default_sessions)
+    started = client.post("/runs", json={"question": "慢"}).json()
+    path = f"/runs/{started['session_id']}"
+    assert client.post("/runs", json={"question": "又一个", "session_id": started["session_id"]}).status_code == 409
+    assert client.post(f"{path}/queue", json={"text": "乙"}).json() == {"run_id": started["run_id"], "queued": 1}
+    snapshot, *rest = events(client, started["session_id"])
+    assert (snapshot["type"], snapshot["question"], snapshot["run"]) == ("snapshot", "慢", started["run_id"])
+    assert [event["type"] for event in rest] == ["run_end", "run_start", "text", "run_end"]
+    assert events(client, started["session_id"])[0]["answer"] == "慢|乙"
+    late = client.post(f"{path}/steer", json={"run_id": started["run_id"], "text": "插话"})
+    assert late.status_code == 409 and "没有送到" in late.json()["error"]
+    for action, body in (("stop", {}), ("resume", {}), ("decide", {"step": 0, "number": 0, "choice": "once"})):
+        assert client.post(f"{path}/{action}", json=body).status_code == 409
+    assert client.post(f"{path}/decide", json={"step": 0, "number": 0, "choice": "auto"}).status_code == 422
+    assert client.get("/runs/没有/events").status_code == 404
+
+
+def test_background_runs_can_be_steered_stopped_and_resumed(client, monkeypatch):
+    tries = []
+
+    async def run_agent(question, toolbox, history, control, **options):
+        tries.append(1)
+        if len(tries) == 1:
+            await asyncio.sleep(5)
+        return Run("好", messages=[])
+
+    monkeypatch.setattr(chat, "run_agent", run_agent)
+    monkeypatch.setattr(server, "default_sessions", chat.default_sessions)
+    started = client.post("/runs", json={"question": "问题"}).json()
+    path = f"/runs/{started['session_id']}"
+    assert client.post(f"{path}/steer", json={"run_id": started["run_id"], "text": "插话"}).status_code == 200
+    assert client.post(f"{path}/stop", json={"run_id": started["run_id"]}).json() == {"steers": ["插话"], "queued": []}
+    assert client.post(f"{path}/resume", json={}).status_code == 200
+    events(client, started["session_id"])
+    assert chat.default_sessions().load(started["session_id"])[-1].run.answer == "好" and len(tries) == 2
+
+
+def test_background_runs_need_the_key(client, monkeypatch):
+    monkeypatch.setenv("KAIGENT_API_KEY", "right")
+    for action in ("steer", "queue", "stop", "resume", "decide"):
+        assert client.post(f"/runs/x/{action}", json={}).status_code == 401
+    assert client.post("/runs", json={"question": "问题"}).status_code == 401
+    assert client.get("/runs/x/events").status_code == 401
 
 
 def test_async_query(client):

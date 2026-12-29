@@ -10,6 +10,7 @@ from agent.harness.toolbox import Toolbox
 from agent.llm import openai_chat
 from agent.llm import client as llm
 from agent.llm.types import Broken, TextDelta
+from agent.runtime.control import Control
 
 
 def call(name, arguments="{}", id="c1"):
@@ -158,12 +159,14 @@ def test_events_and_time_to_the_final_answer(model):
 
     model(lambda messages, _: says("答案") if messages[-1]["role"] == "tool" else says("我先查一下", call("lookup")))
     events = []
-    result = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), on_event=events.append))
-    assert events == [
-        {"type": "text", "text": "我先查一下"},
-        {"type": "tool", "name": "lookup", "arguments": "{}"},
-        {"type": "text", "text": "答案"},
-    ]
+    result = asyncio.run(runner.run_agent("问题", FakeToolbox(lookup), control=Control(events.append)))
+    assert [event["seq"] for event in events] == [1, 2, 3, 4, 5, 6] and len({event["run"] for event in events}) == 1
+    assert [(event["type"], event.get("text")) for event in events] == [
+        ("run_start", None), ("text", "我先查一下"), ("tool_start", None), ("tool_end", None), ("text", "答案"), ("run_end", None),
+    ]  # fmt: skip
+    start, end = events[2:4]
+    assert (start["step"], start["number"], start["name"], start["arguments"]) == (0, 0, "lookup", "{}")
+    assert end["ok"] and end["result"] == "资料" and end["elapsed_s"] >= 0.09 and events[-1]["reason"] == "answer"
     assert result.first_text_s >= 0.09  # 从最终答案算起，不是从过程说明算起
 
 

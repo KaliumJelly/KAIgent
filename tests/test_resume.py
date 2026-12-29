@@ -17,6 +17,7 @@ from agent.harness.sessions import Sessions
 from agent.harness.store import Store
 from agent.llm import client as llm
 from agent.llm.types import Broken, TextDelta
+from agent.runtime.control import Control
 from tests.test_loop import FakeToolbox, call, says
 
 QUOTE = "记住我喜欢简短的回答"
@@ -82,10 +83,10 @@ class World:
         return f"{key}的资料" + "。" * size
 
     def start(self, question=QUOTE):
-        return asyncio.run(chat.chat("会话", question, FakeToolbox(self.lookup), self.events.append))
+        return asyncio.run(chat.chat("会话", question, FakeToolbox(self.lookup), Control(self.events.append)))
 
     def resume(self):
-        return asyncio.run(chat.resume("会话", FakeToolbox(self.lookup), self.events.append))
+        return asyncio.run(chat.resume("会话", FakeToolbox(self.lookup), Control(self.events.append)))
 
 
 def plan(messages):

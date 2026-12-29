@@ -5,7 +5,7 @@ import asyncio
 import datetime
 import logging
 import sqlite3
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any
@@ -14,13 +14,15 @@ from agent import trace
 from agent.harness.history import HISTORY_SEARCH, HistoryTools
 from agent.harness.memory import MemoryTools, default_memory
 from agent.harness.permission import Permission
+from agent.harness.prompts import steered
 from agent.harness.runner import COMPACT_COMMAND, run_agent
 from agent.harness.sessions import ALIVE_S, Sessions, Turn, default_sessions, last_run
 from agent.harness.store import default_store
 from agent.harness.tidy import settled
 from agent.harness.toolbox import Toolbox
 from agent.llm.types import Message
-from agent.runtime.loop import Event, Progress, Run
+from agent.runtime.control import Control
+from agent.runtime.loop import Progress, Run
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ async def chat(
     session_id: str,
     question: str,
     toolbox: Toolbox,
-    on_event: Callable[[Event], None] = lambda event: None,
+    control: Control | None = None,
     attended: bool = False,
     thinking: str | None = None,
 ) -> Run:
@@ -56,13 +58,13 @@ async def chat(
     turn_id = sessions.start(session_id, question, turns[-1] if turns else None)
     sessions.take(turn_id)
     turn = Turn(turn_id, datetime.date.today().isoformat(), question, None)
-    return await _run(sessions, session_id, [*turns, turn], toolbox, on_event, attended, thinking)
+    return await _run(sessions, session_id, [*turns, turn], toolbox, control or Control(), attended, thinking)
 
 
 async def resume(
     session_id: str,
     toolbox: Toolbox,
-    on_event: Callable[[Event], None] = lambda event: None,
+    control: Control | None = None,
     attended: bool = False,
     thinking: str | None = None,
 ) -> Run:
@@ -71,7 +73,7 @@ async def resume(
     turns = _load(sessions, session_id)
     if not turns or turns[-1].run or not sessions.take(turns[-1].id):
         raise NothingToResume("没有可以继续的问题，它可能已经答完，或者还在运行")
-    return await _run(sessions, session_id, turns, toolbox, on_event, attended, thinking)
+    return await _run(sessions, session_id, turns, toolbox, control or Control(), attended, thinking)
 
 
 async def _run(
@@ -79,7 +81,7 @@ async def _run(
     session_id: str,
     turns: list[Turn],
     toolbox: Toolbox,
-    on_event: Callable[[Event], None],
+    control: Control,
     attended: bool,
     thinking: str | None,
 ) -> Run:
@@ -87,32 +89,42 @@ async def _run(
     *before, turn = turns
     if trace.ENABLED:
         sessions.traced(session_id)
-    async with _alive(sessions, turn.id):
-        said = [(turn.date, turn.question) for turn in turns]
-        remembered = MemoryTools(default_memory(), sessions.memory(session_id), session_id, said, partial(settled, session_id))
-        question, history, searched, options = turn.question, None, 0, {}
-        if progress := sessions.progress(turn.id):
-            searched = sum(call["name"] == HISTORY_SEARCH for step in progress.run.steps for call in step["tool_calls"])
-            options = {"resume": progress}
-        else:
-            previous = last_run(before)
-            history, options = previous.messages, {"token_scale": previous.token_scale}
-            stopped = _stopped(sessions, before)
-            if stopped:
-                history = _with_results(stopped)
-                options = {"token_scale": stopped.run.token_scale, "open_from": stopped.open_from}
-            if question.strip() != COMPACT_COMMAND:
-                question = (UNFINISHED if stopped else "") + question + remembered.notice()
-        extras = [remembered, HistoryTools(sessions, session_id, searched)]
-        saver = _Saver(sessions, session_id, turn.id, remembered)
-        store = default_store().owned(session_id)
-        options["permit"] = Permission(sessions, session_id, turn.id, attended)
-        options["thinking"] = thinking
-        with trace.session(session_id):
-            run = await run_agent(question, toolbox, history, on_event, store=store, extras=extras, saver=saver, **options)
-        sessions.finish(turn.id, run)
-        sessions.save_memory(session_id, remembered.state)
+    with control.running(turn.question):
+        async with _alive(sessions, turn.id):
+            said = [(one.date, text) for one in turns for text in (one.question, *_steers(sessions, one))]
+            control.on_steer = lambda text: said.append((datetime.date.today().isoformat(), text))  # 插话也是用户的原话，可以记进记忆
+            remembered = MemoryTools(default_memory(), sessions.memory(session_id), session_id, said, partial(settled, session_id))
+            question, history, searched, options = turn.question, None, 0, {}
+            if progress := sessions.progress(turn.id):
+                searched = sum(call["name"] == HISTORY_SEARCH for step in progress.run.steps for call in step["tool_calls"])
+                options = {"resume": progress}
+            else:
+                previous = last_run(before)
+                history, options = previous.messages, {"token_scale": previous.token_scale}
+                stopped = _stopped(sessions, before)
+                if stopped:
+                    history = _with_results(stopped)
+                    options = {"token_scale": stopped.run.token_scale, "open_from": stopped.open_from}
+                if question.strip() != COMPACT_COMMAND:
+                    question = (UNFINISHED if stopped else "") + question + remembered.notice()
+            extras = [remembered, HistoryTools(sessions, session_id, searched)]
+            saver = _Saver(sessions, session_id, turn.id, remembered)
+            store = default_store().owned(session_id)
+            options["permit"] = Permission(sessions, session_id, turn.id, attended)
+            options["thinking"] = thinking
+            with trace.session(session_id):
+                run = await run_agent(question, toolbox, history, control, store=store, extras=extras, saver=saver, **options)
+            sessions.finish(turn.id, run)
+            sessions.save_memory(session_id, remembered.state)
     return run
+
+
+def _steers(sessions: Sessions, turn: Turn) -> list[str]:
+    """回答这个问题的过程中，用户插的话。"""
+    if turn.run:
+        return [text for step in turn.run.steps for text in step.get("steer", [])]
+    progress = sessions.progress(turn.id)
+    return steered(progress.run.messages[progress.question + 1 :]) if progress else []
 
 
 class _Saver:

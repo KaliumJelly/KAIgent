@@ -6,6 +6,7 @@ import pytest
 
 from agent import settings
 from agent.harness import chat, permission
+from agent.runtime.control import Control
 from agent.runtime.loop import NeedsApproval
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import World
@@ -28,11 +29,11 @@ def plan(world, *calls):
 
 
 def ask(world, attended=True):
-    return asyncio.run(chat.chat("会话", "存成文件", FakeToolbox(world.lookup), world.events.append, attended))
+    return asyncio.run(chat.chat("会话", "存成文件", FakeToolbox(world.lookup), Control(world.events.append), attended))
 
 
 def go_on(world):
-    return asyncio.run(chat.resume("会话", FakeToolbox(world.lookup), world.events.append, True))
+    return asyncio.run(chat.resume("会话", FakeToolbox(world.lookup), Control(world.events.append), True))
 
 
 def pending(world):

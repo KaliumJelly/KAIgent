@@ -2,7 +2,7 @@
 
 一级：把读过的工具结果换成一段简短说明，由程序提取，不调用模型。
 二级：让模型把较早的问答写成摘要，降到目标长度就停。
-三级：让模型把全部内容写成摘要，只留下当前问题的原话，以及放得下的、还没读过的工具结果。
+三级：让模型把全部内容写成摘要，只留下当前问题和插话的原话，以及放得下的、还没读过的工具结果。
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agent import settings
+from agent.harness.prompts import STEER_HEAD
 from agent.harness.store import Store
 from agent.harness.tools.page import read_part
 from agent.llm import models
@@ -181,7 +182,7 @@ class Compactor:
         if not force and self._over(policy.full_trigger) and len(self._messages) > 1:
             prompt = SUMMARY_PROMPT.format(current=CURRENT_PROMPT, limit=self._limit(FULL_SUMMARY_LIMIT))
             end = self._unread_start()
-            if spent := await self._replace_with_summary(end, [self._messages[self.question], *self._messages[end:]], prompt):
+            if spent := await self._replace_with_summary(end, [*self._asked(end), *self._messages[end:]], prompt):
                 level = 3
                 usage.append(spent)
         if not level:
@@ -191,7 +192,7 @@ class Compactor:
     def _summary_end(self, force: bool) -> int:
         """二级压缩写到哪条消息之前；没有可以压缩的问答，或者压完仍然要做三级时，返回 0。"""
         policy = self._policy
-        rounds = [i for i, m in enumerate(self._messages[: self.question]) if m["role"] == "user" and not _is_summary(m)]
+        rounds = [i for i, m in enumerate(self._messages[: self.question]) if m["role"] == "user" and not _is_summary(m) and not _is_steer(m)]
         ends = [*rounds, self.question][1 : len(rounds) - policy.keep_rounds + 1]
         if not ends or force:
             return ends[-1] if ends else 0
@@ -207,11 +208,15 @@ class Compactor:
         start = (self._replies() or [0])[-1]
         if start <= self.question or start == len(self._messages) - 1:
             return len(self._messages)
-        kept = [self._messages[self.question], *self._messages[start:]]
+        kept = [*self._asked(start), *self._messages[start:]]
         after = self._prefix_tokens * self.scale + self._limit(FULL_SUMMARY_LIMIT) + self._scaled(kept)
         # 前面没有别的内容时，留着它就什么也没压掉。
         fits = after <= self._policy.full_trigger * self._policy.window and start > 1
         return start if fits else len(self._messages)
+
+    def _asked(self, end: int) -> list[Message]:
+        """当前问题的原话，以及 end 之前的插话。"""
+        return [self._messages[self.question], *filter(_is_steer, self._messages[self.question + 1 : end])]
 
     def _scaled(self, messages: list[Message]) -> float:
         return sum(map(_message_tokens, messages)) * self.scale
@@ -353,6 +358,10 @@ def _is_note(content: str) -> bool:
 
 def _is_summary(message: Message) -> bool:
     return message["role"] == "user" and message["content"].startswith(SUMMARY_HEAD)
+
+
+def _is_steer(message: Message) -> bool:
+    return message["role"] == "user" and message["content"].startswith(STEER_HEAD)
 
 
 def _transcript(messages: list[Message]) -> str:
