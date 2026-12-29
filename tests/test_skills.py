@@ -6,7 +6,8 @@ import pytest
 
 from agent import settings
 from agent.harness import chat
-from agent.harness.commands import Ask, Notice, expand, interpret, listed, overview
+from agent.harness import commands
+from agent.harness.commands import Ask, Notice, expand, listed, overview
 from agent.harness.mcp import Connection, Server
 from agent.harness.skills import SkillTools, load_skills
 from agent.harness.toolbox import Toolbox
@@ -14,6 +15,10 @@ from agent.llm import models
 from tests.fake_kaistudy import server as kaistudy
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_resume import World
+
+
+def interpret(*args):
+    return asyncio.run(commands.interpret(*args))
 
 
 def make(name, description="写笔记时用", body="第一步，读 模板.md。", files=(), front=None):
@@ -122,11 +127,15 @@ def test_a_named_skill_is_loaded_but_the_history_keeps_the_users_words(world):
 def box():
     make("notes", "写笔记")
     make("help", "和内置命令重名")
-    server, down = Server("kaistudy", Connection(kaistudy)), Server("Down", Connection(None))
-    clash = Server("notes", Connection(None))
+
+    class Broken(Connection):
+        async def describe(self):
+            raise ConnectionError("连不上")
+
+    server, down, clash = Server("kaistudy", Connection(kaistudy)), Server("Down", Broken(None)), Server("notes", Broken(None))
     box = Toolbox([server, down, clash], load_skills(settings.SKILLS_DIR), off=["unused"])
     asyncio.run(server.refresh())
-    down.error = clash.error = "连不上"
+    asyncio.run(down.refresh())
     return box
 
 
@@ -155,6 +164,12 @@ def test_server_commands(box):
     assert "kaistudy_search" in asked and asked.endswith("注意力是什么")
     assert "kaistudy_search" in interpret("/kaistudy", box).text
     assert "连不上" in interpret("/down 问题", box).text and "没有启用" in interpret("/unused 问题", box).text
+
+
+def test_a_server_that_came_back_is_noticed():
+    down = Server("kaistudy", Connection(kaistudy))
+    down.error = "启动时没连上"
+    assert interpret("/kaistudy 注意力是什么", Toolbox([down])) == Ask("/kaistudy 注意力是什么") and not down.error
 
 
 def test_builtin_wins_over_skills_and_skills_over_servers(box):

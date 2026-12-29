@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +18,10 @@ from agent.harness.tools.paper import paper_read
 from agent.harness.tools.search import paper_search, web_search
 
 logger = logging.getLogger(__name__)
+
+# 模型能用的知识库工具。KAIStudy 另有添加和删除资料的操作，只能由用户的命令和 API 触发，模型猜到名称也调用不了。
+KNOWLEDGE_TOOLS = (f"{KNOWLEDGE_PREFIX}search", f"{KNOWLEDGE_PREFIX}read")
+MAX_UPLOADS = 30  # 系统提示词里最多列出几份上传的资料
 
 BUILTIN = {
     "web_search": web_search,
@@ -139,6 +144,7 @@ class Toolbox:
         self.servers, self.skills, self.off = [*servers], skills, [*off]
         self._disabled, self._warned = frozenset(disabled), set()
         self.instructions = ""
+        self._uploads: list[str] = []
         self.prompt = self._prompt()  # 放进系统提示词，默认配置下是空的
 
     async def schemas(self) -> list[dict[str, Any]]:
@@ -153,11 +159,17 @@ class Toolbox:
                 logger.warning("MCP 服务器 %s 不可用，先跳过：%s", server.name, server.error)
             if server.name == KAISTUDY:
                 self.instructions = server.instructions
-                knowledge += [_schema(name, tool.description or "", tool.input_schema) for name, tool in server.tools.items()]
+                self._uploads = await _uploads(server)
+                knowledge += [
+                    _schema(name, tool.description or "", tool.input_schema)
+                    for name, tool in server.tools.items()
+                    if name in KNOWLEDGE_TOOLS
+                ]
             else:
                 others += [
                     _schema(name, tool.description or tool.name, _object(tool.input_schema)) for name, tool in server.tools.items()
                 ]
+        self.prompt = self._prompt()
         found = [*knowledge, *BUILTIN_SCHEMAS, *others]
         self._check_disabled({schema["function"]["name"] for schema in found})
         return [schema for schema in found if schema["function"]["name"] not in self._disabled]
@@ -168,9 +180,9 @@ class Toolbox:
         if name in BUILTIN:
             return await BUILTIN[name](**arguments)
         for server in self.servers:
-            if tool := server.tool(name):
+            if server.name != KAISTUDY and (tool := server.tool(name)):
                 return await server.connection.call(tool.name, arguments, repeatable)
-            if server.name == KAISTUDY and name.startswith(KNOWLEDGE_PREFIX):
+            if server.name == KAISTUDY and name in KNOWLEDGE_TOOLS:  # 还没列出过工具时也能用，连接会在这时建立
                 return await server.connection.call(name.removeprefix(KNOWLEDGE_PREFIX), arguments)
         raise ValueError(f"没有这个工具：{name}")
 
@@ -183,6 +195,10 @@ class Toolbox:
             prompt += f"\n用户关掉了这些工具，不能用，说明里提到它们的地方不用管：{'、'.join(mentioned)}。\n"
         if about := [f"- {one.name}：{one.config.description}" for one in self.servers if one.config.description and one.name != KAISTUDY]:
             prompt += "\n用户接入的其他 MCP 服务器，工具名以 mcp__服务器__ 开头：\n" + "\n".join(about) + "\n"
+        if self._uploads:
+            more = f" 等 {len(self._uploads)} 份" if len(self._uploads) > MAX_UPLOADS else ""
+            names = "、".join(self._uploads[:MAX_UPLOADS])
+            prompt += f"\n知识库里还有用户自己上传的资料，问到相关内容时也要查知识库：{names}{more}。\n"
         return prompt
 
     def _check_disabled(self, names: set[str]) -> None:
@@ -193,6 +209,16 @@ class Toolbox:
             if not (waiting and name.startswith(waiting)):
                 self._warned.add(name)
                 logger.warning("mcp.json 的 disabledTools 里没有这个工具，或者它不能关：%s", name)
+
+
+async def _uploads(server: Server) -> list[str]:
+    """知识库里用户自己上传的资料。查不到时当作没有，例如旧版的 KAIStudy。"""
+    if server.error:
+        return []
+    try:
+        return [one["name"] for one in json.loads(await server.connection.call("admin_overview", {}))["uploads"]]
+    except Exception:
+        return []
 
 
 def _object(schema: dict[str, Any]) -> dict[str, Any]:

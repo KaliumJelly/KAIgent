@@ -17,6 +17,7 @@ BUILTIN = {
     "compact": "压缩这个会话的上下文",
     "model": "看有哪些模型，或者换一个：/model 名称",
     "think": "看或者换思考等级：/think high",
+    "kb": "管理知识库：/kb 列出，/kb add 文件路径，/kb remove 名称",
     "new": "开始新会话",
     "resume": "继续没有答完的问题",
     "help": "列出全部命令，只输入 / 也可以",
@@ -32,14 +33,15 @@ class Ask:
 
 @dataclass(frozen=True)
 class Notice:
-    """不用问模型，直接告诉用户。action 是还要由入口做的事：new、resume，或者 think（value 是等级）。"""
+    """不用问模型，直接告诉用户。action 是还要由入口做的事：new、resume、think（value 是等级），
+    或者 kb（value 是后面的内容，交给 knowledge.command）。"""
 
     text: str
     action: str | None = None
     value: str | None = None
 
 
-def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) -> Ask | Notice:
+async def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) -> Ask | Notice:
     """thinking 是这个会话现在的思考等级。"""
     found = COMMAND.fullmatch(text.strip())
     if not found:
@@ -53,6 +55,8 @@ def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) -> Ask |
         return Notice("开始新会话。", "new")
     if name == "resume":
         return Notice("继续没有答完的问题。", "resume")
+    if name == "kb":
+        return Notice("", "kb", rest)
     if name == "model":
         return _model(rest)
     if name == "think":
@@ -60,6 +64,8 @@ def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) -> Ask |
     if any(skill.name == name for skill in toolbox.skills):
         return Ask(text)
     server = next((one for one in toolbox.servers if one.name.lower() == name), None)
+    if server and server.error:
+        await server.refresh()  # 上次没连上，可能现在已经好了
     if server and not server.error:
         return Ask(text) if rest else Notice(f"{server.name} 有这些工具：{'、'.join(server.tools)}。用法：/{server.name} 问题")
     if server:
@@ -129,9 +135,10 @@ def _think(level: str, now: str | None) -> Notice:
     supported = "、".join((models.DEFAULT, *(one for one in models.LEVELS if one in model.thinking)))
     if not level:
         return Notice(f"现在是 {model.level(now)}。{model.name} 支持：{supported}")
+    level = level.lower()
     try:
-        used = model.level(level.lower())
+        used = model.level(level)
     except ValueError as exc:
         return Notice(f"没有换：{exc}")
-    note = "" if used == level.lower() else f"（{model.name} 不支持 {level}，用最接近的）"
+    note = "" if used == level else f"（{model.name} 不支持 {level}，用最接近的）"
     return Notice(f"之后的问题用思考等级 {used}{note}。", "think", used)

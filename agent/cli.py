@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from agent.harness import trash
+from agent.harness import knowledge, trash
 from agent.harness.chat import NothingToResume
 from agent.harness.commands import COMMAND, Notice, interpret, listed
 from agent.harness.runs import APPROVAL, RUNNING, Conflict, Runs
@@ -43,6 +43,7 @@ class Chat:
         self._approval: list[dict[str, Any]] = []
         self._unseen: dict[tuple[int, int], dict[str, Any]] = {}  # 开始看的时候已经在跑的工具
         self._watching: asyncio.Task[None] | None = None
+        self._following: set[asyncio.Task[None]] = set()
 
     async def enter(self, text: str) -> None:
         """处理用户输入的一行。"""
@@ -79,8 +80,14 @@ class Chat:
         while self.state == RUNNING:
             await asyncio.sleep(0.02)
 
+    async def close(self) -> None:
+        """不再显示知识库的进度，处理本身由 KAIStudy 接着做。"""
+        for task in self._following:
+            task.cancel()
+        await asyncio.gather(*self._following, return_exceptions=True)
+
     async def _ask(self, text: str) -> None:
-        said = interpret(text, self._toolbox, self.thinking)
+        said = await interpret(text, self._toolbox, self.thinking)
         if isinstance(said, Notice):
             await self._notice(said)
             return
@@ -94,6 +101,14 @@ class Chat:
             self.session_id = uuid.uuid4().hex
         elif notice.action == "resume":
             await self._resume()
+            return
+        elif notice.action == "kb":
+            text, job = await knowledge.command(notice.value, self._toolbox)
+            self._write(text)
+            if job:  # 处理要一会儿，进度在后台显示，不挡住对话
+                task = asyncio.create_task(knowledge.follow(self._toolbox, job, lambda line: self._write(f"  知识库：{line}")))
+                self._following.add(task)
+                task.add_done_callback(self._following.discard)
             return
         self._write(notice.text)
 
@@ -118,7 +133,7 @@ class Chat:
     async def _interrupt(self, text: str) -> None:
         """回答过程中的输入：命令、排队或者插话。"""
         queued = text.startswith("+")
-        said = interpret(text[1:].strip() if queued else text, self._toolbox, self.thinking)
+        said = await interpret(text[1:].strip() if queued else text, self._toolbox, self.thinking)
         if isinstance(said, Notice):
             if said.action in ("new", "resume"):
                 self._write("正在回答，先按 Ctrl+C 停止。")
@@ -352,6 +367,7 @@ async def _terminal(runs: Runs, toolbox: Toolbox) -> None:
         await toolbox.schemas()
         _greet(print, toolbox)
         await talk(chat, session.prompt_async)
+        await chat.close()
 
 
 async def _plain(runs: Runs, toolbox: Toolbox) -> None:
@@ -367,3 +383,4 @@ async def _plain(runs: Runs, toolbox: Toolbox) -> None:
         return line
 
     await talk(chat, read)
+    await asyncio.gather(*chat._following)  # 用管道添加资料时，等它处理完
