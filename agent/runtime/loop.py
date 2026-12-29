@@ -15,7 +15,7 @@ from agent.llm import models
 from agent.llm.client import ask
 from agent.llm.types import Message, StreamEvent, TextDelta, ThinkingDelta
 from agent.runtime.control import Control, NeedsApproval
-from agent.runtime.executor import Rule, execute, review, run_in_order
+from agent.runtime.executor import Rule, execute, review, run_in_order, unknown
 from agent.trace import span
 
 
@@ -152,6 +152,8 @@ async def run_loop(
                 return None
             control.emit("tool_start", step=step, number=index, **function)
             if done is None:
+                if saver and not rules.get(function["name"], Rule()).repeatable:
+                    saver.save_tool(step, index, unknown(function))
                 done = await execute(function, call_tool, rules)
             if permission:
                 done["permission"] = permission

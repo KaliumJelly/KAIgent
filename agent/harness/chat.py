@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from agent import trace
+from agent.harness.commands import expand
 from agent.harness.history import HISTORY_SEARCH, HistoryTools
 from agent.harness.memory import MemoryTools, default_memory
 from agent.harness.permission import Permission
@@ -18,6 +19,7 @@ from agent.harness.prompts import steered
 from agent.harness.runner import COMPACT_COMMAND, run_agent
 from agent.harness.sessions import ALIVE_S, Sessions, Turn, default_sessions, last_run
 from agent.harness.store import default_store
+from agent.harness.skills import SkillTools
 from agent.harness.tidy import settled
 from agent.harness.toolbox import Toolbox
 from agent.llm.types import Message
@@ -106,8 +108,12 @@ async def _run(
                     history = _with_results(stopped)
                     options = {"token_scale": stopped.run.token_scale, "open_from": stopped.open_from}
                 if question.strip() != COMPACT_COMMAND:
-                    question = (UNFINISHED if stopped else "") + question + remembered.notice()
+                    if question.startswith("/"):
+                        await toolbox.schemas()  # 先连好服务器，才知道 /MCP名 有哪些工具
+                    question = (UNFINISHED if stopped else "") + expand(question, toolbox) + remembered.notice()
             extras = [remembered, HistoryTools(sessions, session_id, searched)]
+            if toolbox.skills:
+                extras.append(SkillTools(toolbox.skills))
             saver = _Saver(sessions, session_id, turn.id, remembered)
             store = default_store().owned(session_id)
             options["permit"] = Permission(sessions, session_id, turn.id, attended)

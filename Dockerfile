@@ -8,7 +8,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
 
-COPY models.toml ./
+COPY models.toml mcp.json ./
+COPY skills/ ./skills/
 COPY agent/ ./agent/
 COPY api/ ./api/
 

@@ -45,6 +45,11 @@ class _Active:
             listener(event)
 
 
+def _shown(done: dict[str, Any] | None, state: str) -> dict[str, Any] | None:
+    """不能重复的工具执行时，先存着“不知道结果”；还在跑的时候，它就是没有结果。"""
+    return None if done and done.get("unknown") and state == RUNNING else done
+
+
 class Runs:
     def __init__(self, toolbox: Toolbox):
         self._toolbox = toolbox
@@ -95,6 +100,7 @@ class Runs:
         """排在这个问题后面；已经答完时马上开始。返回运行的编号和前面还有几个。"""
         if active := self._active.get(session_id):
             active.control.queued.append(text)
+            active.thinking = thinking or active.thinking
             return {"run_id": active.control.id, "queued": len(active.control.queued)}
         return {"run_id": await self.start(session_id, text, thinking), "queued": 0}
 
@@ -262,7 +268,7 @@ class Runs:
             "steps": saved.steps if saved else [],
             # 最后一步的工具调用，还没有结果的 result 是空的
             "calls": [
-                {"step": len(progress.run.steps) - 1, "number": at, **call["function"], "result": progress.finished.get(at)}
+                {"step": len(progress.run.steps) - 1, "number": at, **call["function"], "result": _shown(progress.finished.get(at), state)}
                 for at, call in enumerate(calls)
             ],
             "steered": steered(messages[progress.question + 1 :]) if progress else [],

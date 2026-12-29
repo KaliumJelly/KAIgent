@@ -14,6 +14,7 @@ import manage
 from agent import settings
 from agent.harness import permission, trash
 from agent.harness.chat import chat, resume
+from agent.harness.commands import Notice, interpret
 from agent.harness.memory import default_memory
 from agent.harness.sessions import Turn, default_sessions
 from agent.harness.tidy import tidy_later, tidy_on_start
@@ -50,14 +51,39 @@ def answer(session_id: str, question: str | None = None) -> None:
     st.rerun()
 
 
+def level(session_id: str) -> str | None:
+    """这个会话用 /think 选的思考等级。"""
+    return st.session_state.get(f"think-{session_id}")
+
+
+def command(session_id: str, text: str) -> str | None:
+    """处理“/”开头的命令，返回要问模型的问题；不用问模型时返回 None。"""
+    said = interpret(text, backend()[1], level(session_id))
+    if not isinstance(said, Notice):
+        return said.question
+    if said.action == "think":
+        st.session_state[f"think-{session_id}"] = said.value
+    elif said.action == "new":
+        st.query_params.clear()
+        st.rerun()
+    elif said.action == "resume":
+        turns = sessions.load(session_id)
+        if turns and not turns[-1].run and not sessions.is_running(turns[-1].id):
+            answer(session_id)
+        st.info("没有可以继续的问题。")
+        return None
+    st.info(said.text.replace("\n", "\n\n"))
+    return None
+
+
 def ask(session_id: str, question: str | None) -> None:
     """运行 Agent，同时显示正在调用的工具和逐步生成的答案。"""
     loop, toolbox = backend()
     events: queue.Queue[Event | None] = queue.Queue()
     if question:
-        running = chat(session_id, question, toolbox, Control(events.put), attended=True)
+        running = chat(session_id, question, toolbox, Control(events.put), attended=True, thinking=level(session_id))
     else:
-        running = resume(session_id, toolbox, Control(events.put), attended=True)
+        running = resume(session_id, toolbox, Control(events.put), attended=True, thinking=level(session_id))
     future = asyncio.run_coroutine_threadsafe(running, loop)
     future.add_done_callback(lambda _: events.put(None))
 
@@ -183,7 +209,11 @@ def choose_mode(session_id: str | None, turns: list[Turn]) -> str:
 
 
 def show_change(request: permission.Request) -> None:
-    """要写哪个文件，改了什么。"""
+    """要写哪个文件，改了什么；其他工具显示参数。"""
+    if request.name != "file_write":
+        st.markdown(f"使用 **{request.name}**")
+        st.code(request.arguments, language="json")
+        return
     name, before, after = files.preview(json.loads(request.arguments))
     if before is None:
         st.markdown(f"新建 **{name}**，{len(after)} 字符")
@@ -195,11 +225,11 @@ def show_change(request: permission.Request) -> None:
 
 
 def ask_permission(session_id: str, turn_id: int, requests: list[permission.Request]) -> None:
-    """每个要写的文件各选各的，都选完就接着跑。"""
+    """每个要确认的操作各选各的，都选完就接着跑。"""
     place = st.empty()
     choice = None
     with place.container():
-        st.caption("要写文件，等你确认。也可以不管它，直接问新的问题。")
+        st.caption("有操作等你确认。也可以不管它，直接问新的问题。")
         for request in requests:
             with st.container(border=True):
                 show_change(request)
@@ -293,4 +323,5 @@ if question := st.chat_input("输入学习或研究问题，例如：解释一�
         if not session_id:
             st.query_params["session"] = session_id = uuid.uuid4().hex
             sessions.set_mode(session_id, mode)
-        answer(session_id, question)
+        if question := command(session_id, question):
+            answer(session_id, question)

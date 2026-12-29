@@ -27,7 +27,7 @@ os.environ["TRACE_ENABLED"] = "false"  # 自己保存完整记录，不需要 Ph
 
 from agent.harness import prompts, runner
 from agent.harness.compaction import HISTORY_READ, SUMMARY_PROMPT, Compaction, Compactor
-from agent.harness.knowledge import KnowledgeBase
+from agent.harness.mcp import Connection
 from agent.harness.store import Store
 from agent.llm import client as llm, models
 from agent.llm.models import Model
@@ -216,7 +216,7 @@ def load_module(path: Path) -> Any:
 
 async def answer(
     item: dict[str, Any],
-    server: KnowledgeBase,
+    server: Connection,
     strategy: str,
     store: Store,
     max_requests: int = MAX_REQUESTS,
@@ -418,7 +418,7 @@ async def main() -> None:
     options = {"max_requests": args.max_requests, "max_context": None if args.turns else MAX_CONTEXT}
     with bm25_server(directory / "server.log") as url:
         print("检索服务已启动", flush=True)
-        server, store = KnowledgeBase(LargeMessages(url)), Store(directory / "history.db")
+        server, store = Connection(LargeMessages(url)), Store(directory / "history.db")
         try:
             stopped = await run_all(
                 left, lambda items: answer_session(items, server, args.strategy, store, **options), output, args.concurrency

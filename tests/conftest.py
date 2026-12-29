@@ -8,7 +8,7 @@ os.environ["DS_API"] = "test"
 os.environ["KAIGENT_MODEL"] = ""
 
 from agent import settings
-from agent.harness import chat, runner, runs, tidy, trash
+from agent.harness import chat, mcp, runner, runs, tidy, trash
 from agent.harness.memory import Memory
 from agent.harness.sessions import Sessions
 from agent.harness.store import Store
@@ -28,6 +28,9 @@ def memory_store(monkeypatch, tmp_path):
     for module in (chat, tidy, trash):
         monkeypatch.setattr(module, "default_memory", lambda: memory)
     monkeypatch.setattr(models, "_current", None)  # 重新读配置，测试里换的模型不影响别的测试
+    monkeypatch.setattr(settings, "MCP_FILE", tmp_path / "mcp.json")  # 不用本机的 MCP 和 skill
+    monkeypatch.setattr(settings, "SKILLS_DIR", tmp_path / "skills")
+    mcp.config.cache_clear()
     monkeypatch.setattr(settings, "FILES_DIR", tmp_path / "files")
     monkeypatch.setattr(settings, "MEMORY_TIDY", False)  # 要测的地方再打开
     return store

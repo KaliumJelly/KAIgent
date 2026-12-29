@@ -92,7 +92,8 @@ def test_leaving_the_stream_stops_the_run(monkeypatch):
             raise
 
     monkeypatch.setattr(chat, "run_agent", run_agent)
-    monkeypatch.setattr(server.app.state, "runs", Runs(None), raising=False)
+    monkeypatch.setattr(server.app.state, "toolbox", Toolbox(), raising=False)
+    monkeypatch.setattr(server.app.state, "runs", Runs(Toolbox()), raising=False)
 
     async def leave_early():
         events = server._events(server.QueryRequest(question="问题"))

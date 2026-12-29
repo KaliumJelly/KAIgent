@@ -4,7 +4,9 @@ from __future__ import annotations
 import logging
 import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -98,15 +100,33 @@ def _model(name: str, values: dict[str, Any], where: str) -> Model:
     return Model(name, **values)
 
 
+def names(path: Path = FILE) -> list[str]:
+    """配置里的全部模型。"""
+    return [*tomllib.loads(path.read_text(encoding="utf-8")).get("models", {})]
+
+
 _current: Model | None = None
+_pinned: ContextVar[Model | None] = ContextVar("pinned", default=None)
 
 
 def current() -> Model:
     """正在使用的模型。环境变量 KAIGENT_MODEL 可以选别的，不设就是 models.toml 里的 default。"""
     global _current
+    if model := _pinned.get():
+        return model
     if _current is None:
         _current = load(name=os.getenv("KAIGENT_MODEL", "").strip() or None)
     return _current
+
+
+@contextmanager
+def pinned(model: Model) -> Generator[None, None, None]:
+    """里面一直用这个模型，别处用 use 换了也不受影响。"""
+    token = _pinned.set(model)
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
 
 
 def use(model: Model) -> None:

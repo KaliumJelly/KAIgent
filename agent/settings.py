@@ -38,6 +38,10 @@ FILES_DIR = Path(os.getenv("KAIGENT_FILES_DIR") or DATA_DIR / "files")
 
 # KAIStudy 项目的位置，默认和 KAIgent 放在同一个目录下。
 KAISTUDY_DIR = Path(os.getenv("KAISTUDY_DIR") or PROJECT_ROOT.parent / "KAIStudy")
+# 其他 MCP 服务器和关掉的工具，以及 skill 的文件夹，见 docs/extensions.md。
+MCP_FILE = PROJECT_ROOT / "mcp.json"
+SKILLS_DIR = PROJECT_ROOT / "skills"
+MCP_CONNECT_S = 10  # 提问前最多等一个 MCP 服务器连接这么久，没好就先不用它
 # 填了就连接这个地址上已经启动的 KAIStudy，不再自己启动，Docker 里用这种方式。
 KAISTUDY_URL = os.getenv("KAISTUDY_URL", "").strip()
 

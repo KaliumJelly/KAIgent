@@ -3,6 +3,8 @@
 !pyproject.toml
 !uv.lock
 !models.toml
+!mcp.json
+!skills/
 !agent/
 !api/
 **/__pycache__/
