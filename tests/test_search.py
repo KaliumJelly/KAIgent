@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from collections import OrderedDict
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ def http(monkeypatch):
     """用一组固定的响应代替网络。"""
     monkeypatch.setenv("BOCHA_API_KEY", "secret-key")
     monkeypatch.setattr(search, "PAPER_INTERVAL_S", 0)
+    monkeypatch.setattr(search, "_papers", OrderedDict())
 
     def install(*responses):
         requests, queue = [], list(responses)
@@ -39,10 +41,59 @@ def test_web_results_are_not_cut(http):
 
 
 def test_other_errors_are_raised_without_the_key(http):
-    requests = http(httpx.Response(401))
+    requests = http(httpx.Response(400))
     with pytest.raises(httpx.HTTPStatusError) as error:
         asyncio.run(search.web_search("问题"))
     assert len(requests) == 1 and "secret-key" not in str(error.value)
+
+
+@pytest.mark.parametrize("response, reason", [
+    (httpx.Response(403, json={"code": "403", "message": "You do not have enough money"}), "403：余额不足，或密钥没有权限（You do not have enough money）"),
+    (httpx.Response(401, json={"msg": "Invalid key secret-key"}), "401：密钥不对（Invalid key ***）"),
+    (httpx.Response(402, text="<html>"), "402：余额不足"),
+    (httpx.Response(403, json=["x"]), "403：余额不足，或密钥没有权限"),
+])  # fmt: skip
+def test_no_money_or_a_bad_key_is_explained(http, response, reason):
+    http(response)
+    with pytest.raises(RuntimeError) as error:
+        asyncio.run(search.web_search("问题"))
+    assert str(error.value) == f"博查返回错误 {reason}"
+
+
+def papers(title):
+    return httpx.Response(200, json={"data": [{"title": title}]})
+
+
+def test_the_same_paper_search_is_sent_once(http):
+    requests = http(papers("甲"), papers("乙"), papers("丙"))
+
+    async def go():
+        return await asyncio.gather(*(search.paper_search(query) for query in ("LoRA  tuning", "lora tuning", "DoRA")))
+
+    asyncio.run(go())
+    assert "甲" in asyncio.run(search.paper_search(" LoRA tuning")) and len(requests) <= 3
+    sent = len(requests)
+    asyncio.run(search.paper_search("dora"))
+    assert len(requests) == sent
+    at, found = search._papers["dora"]
+    search._papers["dora"] = at - search.PAPERS_KEPT_S - 1, found
+    http(papers("新的"))
+    assert "新的" in asyncio.run(search.paper_search("DoRA"))  # 过期了重新查
+
+
+def test_only_some_paper_searches_are_remembered(http, monkeypatch):
+    monkeypatch.setattr(search, "PAPERS_KEPT", 2)
+    http(*(papers(str(at)) for at in range(3)))
+    for at in range(3):
+        asyncio.run(search.paper_search(f"问题{at}"))
+    assert [*search._papers] == ["问题1", "问题2"]
+
+
+def test_failed_paper_searches_are_not_remembered(http):
+    http(httpx.Response(429), papers("好了"))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(search.paper_search("问题"))
+    assert "好了" in asyncio.run(search.paper_search("问题"))
 
 
 def test_business_error_inside_http_200_is_raised(http):

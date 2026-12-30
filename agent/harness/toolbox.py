@@ -67,7 +67,7 @@ BUILTIN_SCHEMAS = [
     ),
     _schema(
         "paper_search",
-        "在 Semantic Scholar 上找论文，返回标题、作者、年份、引用数、摘要和全文地址（pdf）。要看全文用 paper_read。",
+        "在 Semantic Scholar 上找论文，返回标题、作者、年份、引用数、摘要和全文地址（pdf）。要看全文用 paper_read；已经知道 arXiv 编号时不用先搜，直接用它。",
         _query("英文关键词，用具体的术语、算法名或论文标题"),
     ),
     _schema(
