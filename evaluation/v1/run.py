@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -109,9 +110,13 @@ def _new_folder(root: Path, name: str) -> Path:
 
 
 async def run_all(
-    jobs: list[Job], mode: str, folder: Path, knowledge: Server | None, now: dict[str, str], concurrency: int, budget: float
-) -> str:
-    """并发跑，每跑完一遍马上写入文件。提前停下时返回原因。"""
+    jobs: list[Job], mode: str, folder: Path, knowledge: Server | None, now: dict[str, str], concurrency: int, budget: float,
+    answer: Callable[..., Awaitable[dict[str, Any]]] = world.answer, grade: Callable[[Item, dict[str, Any]], dict[str, Any]] = judge, private: bool = False,
+) -> str:  # fmt: skip
+    """并发跑，每跑完一遍马上写入文件。提前停下时返回原因。
+
+    别的题集可以换掉 answer 和 grade；private 表示题目不能公开，出错时屏幕上只写错误的类型。
+    """
     folder.mkdir(parents=True, exist_ok=True)
     slots, total, finished, failed, reason = asyncio.Semaphore(concurrency), spent(folder), 0, 0, ""
 
@@ -133,18 +138,18 @@ async def run_all(
             row |= {"date": datetime.now().astimezone().isoformat(timespec="seconds"), "folder": space.folder.relative_to(folder).as_posix()}
             print(f"开始 {item['id']} 第 {number} 遍", flush=True)
             try:
-                record = {**row, **await world.answer(item, space, knowledge)}
+                record = {**row, **await answer(item, space, knowledge)}
             except BaseException as exc:  # 按 Ctrl+C 时也要记下已经花掉的
                 why = f"{type(exc).__name__}: {exc}"[:500]
                 _append(folder / "unfinished.jsonl", {**row, "reason": why, "errors": space.errors, **space.usage()})
                 if not isinstance(exc, Exception):
                     raise
-                failed, note = failed + 1, f"没有跑完，下次重跑：{why[:200]}"
+                failed, note = failed + 1, f"没有跑完，下次重跑：{type(exc).__name__ if private else why[:200]}"
                 if isinstance(exc, world.NoSearch):
                     reason = reason or f"网页搜索用不了，{exc}"
             else:
                 _append(folder / "records.jsonl", record)
-                verdict = VERDICTS[judge(item, record)["status"]]
+                verdict = VERDICTS[grade(item, record)["status"]]
                 failed, note = 0, f"{verdict}，{record['elapsed_s']:.0f}s，工具 {len(record['calls'])} 次"
             finally:
                 space.close()
@@ -164,7 +169,7 @@ def warm_up() -> None:
     _ = connected.chat.completions if model.protocol == "openai" else connected.messages  # SDK 里的这一部分也是用到时才加载
 
 
-async def execute(jobs: list[Job], mode: str, folder: Path, now: dict[str, str], concurrency: int, budget: float) -> str:
+async def execute(jobs: list[Job], mode: str, folder: Path, now: dict[str, str], concurrency: int, budget: float, **options: Any) -> str:
     warm_up()
     knowledge = world.open_knowledge() if mode == world.FULL else None
     try:
@@ -173,7 +178,7 @@ async def execute(jobs: list[Job], mode: str, folder: Path, now: dict[str, str],
             await knowledge.refresh()
             if knowledge.error:
                 raise SystemExit(f"知识库没有连上，没有开始：{knowledge.error}")
-        return await run_all(jobs, mode, folder, knowledge, now, concurrency, budget)
+        return await run_all(jobs, mode, folder, knowledge, now, concurrency, budget, **options)
     finally:
         if knowledge:
             await knowledge.close()

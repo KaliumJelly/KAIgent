@@ -372,20 +372,24 @@ class Box(Toolbox):
             raise Unfinished(f"{'知识库' if failed.name == KAISTUDY else failed.name} 没有连上：{failed.error}")
         return found
 
+    def leaks(self, text: str, asked: bool = False) -> bool:
+        """这段文字该不该屏蔽。asked 表示是模型自己写的参数，不是工具返回的。"""
+        return bool(OURS.search(text))
+
     async def call(self, name: str, arguments: dict[str, Any], repeatable: bool = True) -> str:
         if name in self._fakes:
             return await self._fakes[name](**arguments)
         if name not in ONLINE:
             return await super().call(name, arguments, repeatable)
-        if OURS.search(unquote(json.dumps(arguments, ensure_ascii=False))):
+        if self.leaks(unquote(json.dumps(arguments, ensure_ascii=False)), asked=True):
             self._space.blocked.append({"name": name, "arguments": arguments, "where": "参数"})
             return _hidden(name, arguments)
         result = await super().call(name, arguments, repeatable)
-        if not OURS.search(result):
+        if not self.leaks(result):
             return result
         self._space.blocked.append({"name": name, "arguments": arguments, "where": "结果"})
         rows = json.loads(result) if name.endswith("_search") else []
-        kept = [row for row in rows if not OURS.search(json.dumps(row, ensure_ascii=False))]
+        kept = [row for row in rows if not self.leaks(json.dumps(row, ensure_ascii=False))]
         return search._to_text(kept) if kept else _hidden(name, arguments)
 
 
@@ -412,7 +416,7 @@ class BasicBox(Box):
 # ---- 跑一遍
 
 
-async def answer(item: Item, space: Space, knowledge: Server | None) -> dict[str, Any]:
+async def answer(item: Item, space: Space, knowledge: Server | None, box: Callable[..., Box] = Box) -> dict[str, Any]:
     """回答一道题，返回判分要用的记录和完整的步骤。没有跑完时抛出异常，用量都在 space 里。"""
     _space.set(space)
     setup = item.get("setup", {})
@@ -424,7 +428,7 @@ async def answer(item: Item, space: Space, knowledge: Server | None) -> dict[str
     before, started = space.remembered(), time.perf_counter()
     done = {"steered": False, "interrupted": False}
     if space.mode == FULL:
-        turns = [run async for run in _full(item, space, Box(space, setup, data, knowledge), done)]
+        turns = [run async for run in _full(item, space, box(space, setup, data, knowledge), done)]
     else:
         turns = [run async for run in _basic(item, space, BasicBox(space, setup, data, None))]
     if refused := next((call["result"] for call in space.calls if "fake" not in setup and NO_SEARCH.match(call["result"])), ""):
