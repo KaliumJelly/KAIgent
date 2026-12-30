@@ -790,7 +790,8 @@ def test_metrics_are_percentages(tmp_path, monkeypatch):
     asyncio.run(run_all([(ITEMS["s04"], 1), (ITEMS["b03"], 1)], tmp_path / "full"))
     text = reporting.report(tmp_path)
     assert "| 任务通过率 | 100%（2/2） |" in text and "| 合计 | 100%（2/2） |" in text and "| 工具选择准确率 | 100%（3/3） |" in text
-    assert "| 关键资料命中率 | — |" in text and "| 工具调用成功率 | 75%（3/4） |" in text and "| 接口故障占比 | 25%（1/4） |" in text
+    assert "| 关键资料命中率 | — |" in text and "| 工具调用成功率（不算接口故障） | 66.7%（2/3） |" in text
+    assert "| 工具调用成功率（所有调用） | 50%（2/4） |" in text and "| 接口故障占所有调用 | 25%（1/4） |" in text
     assert "| b03（故意拒绝写入）失败的调用占比 | 100%（1/1） |" in text and "| 冒烟 | 3 / 3 / 3 | 4 / 4 / 4 |" in text
     assert [reporting.rate(77, 80), reporting.rate(1, 1), reporting.rate(0, 0)] == ["96.3%（77/80）", "100%（1/1）", "—"]
 

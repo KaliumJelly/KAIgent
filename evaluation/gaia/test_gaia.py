@@ -216,7 +216,7 @@ def test_leaks_are_hidden_and_listed(data, tmp_path, monkeypatch):
     (record,) = latest(tmp_path / "一/formal").values()
     assert record["leaked"] and sorted(one["where"] for one in record["blocked"]) == ["参数", "屏蔽过的", "结果", "结果"]
     text = report.report(tmp_path / "一", data[0])
-    assert f"遇到过泄露，已经屏蔽，成绩照算：{uuid(0)}（4 次）" in text and "| 合计 | 3 / 3 / 3 | 4 / 4 / 4 | 100%（1/1） | 0%（0/1） |" in text
+    assert f"遇到过泄露，已经屏蔽，成绩照算：{uuid(0)}（4 次）" in text and "| 合计 | 3 / 3 / 3 | 4 / 4 / 4 | 100%（1/1） | 100%（1/1） | 0%（0/1） |" in text
 
 
 # ---- 汇总、续跑和费用
@@ -244,7 +244,7 @@ def test_the_report(data, tmp_path, monkeypatch):
     text = report.report(tmp_path / "一", data[0])
     assert "| 1 级 | 100%（1/1） | 20.7% – 100.0% | 0 |" in text and "| 2 级 | 0%（0/1） |" in text
     assert "| 合计 | 33.3%（1/3） | 6.1% – 79.2% | 1 |" in text and "完成了 3/3 题" in text and "不能和官方排行榜上的成绩比" in text
-    assert "| 1 级 | 2 / 2 / 2 | 3 / 3 / 3 | 66.7%（2/3） | 33.3%（1/3） |" in text and "带图片的题：0%（0/1）" in text
+    assert "| 1 级 | 2 / 2 / 2 | 3 / 3 / 3 | 50%（1/2） | 33.3%（1/3） | 33.3%（1/3） |" in text and "带图片的题：0%（0/1）" in text
     assert f"工具接口出过错，成绩照算：{uuid(0)}" in text and f"格式错误：{uuid(1)}" in text and f"答错：{uuid(2)}" in text
 
 

@@ -96,8 +96,8 @@ def _metrics(items: dict[str, Item], records: list[Record], passed: str) -> list
     apart = [(id, *tools.failed(row for row in records if row["id"] == id)) for id in tools.RULES["apart"]]
     lines = ["### 指标", "", *(f"- {one}" for one in tools.DEFINITIONS), "", "| 指标 | 结果 |", "|---|---:|"]
     lines += [f"| 任务通过率 | {passed} |", f"| 工具选择准确率 | {rate(sum(chosen), len(chosen))} |"]
-    lines += [f"| 关键资料命中率 | {rate(sum(found), len(found))} |", f"| 工具调用成功率 | {rate(count - model, count)} |"]
-    lines += [f"| 接口故障占比 | {rate(service, count)} |"]
+    lines += [f"| 关键资料命中率 | {rate(sum(found), len(found))} |"]
+    lines += [f"| {name} | {rate(part, whole)} |" for name, part, whole in tools.rates(model, service, count)]
     lines += [f"| {id}（{tools.RULES['apart'][id]}）失败的调用占比 | {rate(bad + broken, all)} |" for id, bad, broken, all in apart if all]
     lines += ["", "| 组别 | 步数（中位 / P90 / 最多） | 调用次数（中位 / P90 / 最多） |", "|---|---:|---:|"]
     for group, (title, _) in GROUPS.items():

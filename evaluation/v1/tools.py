@@ -19,7 +19,7 @@ DEFINITIONS = (
     "任务通过率：一遍的要点全对才算通过，按遍算",
     "工具选择准确率：题目明确需要的工具（例如要写文件就用 file_write）用了没有，算术、看图这类不需要工具的题有没有乱用",
     "关键资料命中率：有没有真的打开标准答案所在的论文、源码文件或网页；出处是书的，查过知识库就算",
-    "工具调用成功率：1 减去模型造成的失败率。路径猜错、参数不对算模型造成的，接口限流、超时不算。"
+    "工具调用成功率：成功的调用占多少。限流、超时、连不上算接口故障，分“所有调用”和“不算接口故障的调用”两种算法。"
     + "、".join(f"{id} {why}" for id, why in RULES["apart"].items())
     + "，单独列",
     "步数：请求模型的次数，不含后台整理记忆。查得过多要看 P90 和最多",
@@ -58,6 +58,12 @@ def failed(records: Iterable[Record]) -> tuple[int, int, int]:
     broken = [call for call in calls if not call["ok"]]
     service = sum(bool(SERVICE.search(call["result"])) for call in broken)
     return len(broken) - service, service, len(calls)
+
+
+def rates(model: int, service: int, count: int) -> list[tuple[str, int, int]]:
+    """由 failed 的结果算出三个比例：名称、分子、分母。"""
+    good = count - model - service
+    return [("工具调用成功率（不算接口故障）", good, count - service), ("工具调用成功率（所有调用）", good, count), ("接口故障占所有调用", service, count)]
 
 
 def spread(values: list[int]) -> str:

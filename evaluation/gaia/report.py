@@ -21,7 +21,7 @@ NOTES = (
     "从 GAIA validation（公开答案的 165 题）里抽题，只抽没有附件或附件是图片的，其他附件都排除了，所以不能和官方排行榜上的成绩比",
     "每题只跑 1 遍；95% 区间用 Wilson 方法算，题少，区间很宽",
     "没有写 FINAL ANSWER 的算格式错误，也算答错",
-    "工具调用成功率：1 减去模型造成的失败率，接口故障不算；因为防泄露而屏蔽的调用不计入",
+    "工具调用成功率：成功的调用占多少。限流、超时、连不上和网站的 5xx 错误算接口故障；网站拒绝访问、网页不存在算普通失败；因为防泄露而屏蔽的调用不计入",
     "步数：请求模型的次数，不含后台整理记忆",
 )
 Item = dict[str, Any]
@@ -71,7 +71,7 @@ def one_set(title: str, items: dict[str, Item], folder: Path) -> list[str]:
         lines.append(f"- {name}：{'、'.join(sorted({row[key] for row in rows})) or '—'}")
     lines += [f"- 日期：{'、'.join(sorted({row['date'][:10] for row in rows})) or '—'}", f"- 完成了 {len(rows)}/{len(items)} 题，累计 ${spent(folder):.3f}，包括没跑完和重跑的", ""]
     lines += ["| 级别 | 准确率 | 95% 区间 | 格式错误 | 工具调用 | token | 缓存命中 | 费用 | 用时 |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
-    steps = ["| 级别 | 步数（中位 / P90 / 最多） | 调用次数（中位 / P90 / 最多） | 工具调用成功率 | 接口故障占比 |", "|---|---:|---:|---:|---:|"]
+    steps = [f"| 级别 | 步数（中位 / P90 / 最多） | 调用次数（中位 / P90 / 最多） | {' | '.join(name for name, _, _ in tools.rates(0, 0, 0))} |", "|---|---:|---:|---:|---:|---:|"]
     for level, name in [*((level, f"{level} 级") for level in LEVELS), ("", "合计")]:
         ids = [id for id in records if level in ("", items[id]["group"])]
         if not ids:
@@ -79,9 +79,9 @@ def one_set(title: str, items: dict[str, Item], folder: Path) -> list[str]:
         chosen, statuses = [records[id] for id in ids], [graded[id]["status"] for id in ids]
         right = statuses.count("pass")
         lines.append(f"| {name} | {rate(right, len(ids))} | {interval(right, len(ids))} | {statuses.count('format')} | {_numbers(chosen)} |")
-        model, service, count = tools.failed(map(allowed, chosen))
+        shares = " | ".join(rate(part, whole) for _, part, whole in tools.rates(*tools.failed(map(allowed, chosen))))
         spreads = " | ".join(tools.spread([len(row[key]) for row in chosen]) for key in ("steps", "calls"))
-        steps.append(f"| {name} | {spreads} | {rate(count - model, count)} | {rate(service, count)} |")
+        steps.append(f"| {name} | {spreads} | {shares} |")
     lines += ["", "工具调用、token、费用和用时都是平均每题的；token 是输入加输出，包括写摘要和整理记忆。", "", *steps, ""]
     broken = {row["id"] for row in load_jsonl(folder / "unfinished.jsonl")} - records.keys()
     leaked = [f"{id}（{len(row['blocked'])} 次）" for id, row in records.items() if row["leaked"]]
