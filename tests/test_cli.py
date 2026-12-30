@@ -507,6 +507,17 @@ def test_the_thinking_level_is_remembered(stage):
     asyncio.run(play())
 
 
+def test_the_version_is_the_same_everywhere():
+    from api.server import app
+
+    done = subprocess.run([sys.executable, "-m", "agent", "--version"], capture_output=True, text=True, cwd=Path(__file__).parents[1], timeout=60)
+    shown = []
+    cli._greet(shown.append, FakeToolbox(None))
+    version = cli.settings.VERSION
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version) and app.version == version
+    assert done.stdout.strip() == f"KAIgent v{version}" and shown[0].startswith(f"KAIgent v{version} · ")
+
+
 def test_piped_input_works_with_chinese(tmp_path):
     """真的启动一次：没有问题时不请求模型，中文不乱码，输入结束就退出。"""
     code = f"import runpy, sys; from pathlib import Path; from agent import settings; settings.DATA_DIR = settings.FILES_DIR = Path({str(tmp_path)!r}); settings.MCP_FILE = settings.SKILLS_DIR = Path({str(tmp_path / 'none')!r}); settings.KAISTUDY_DIR = settings.MCP_FILE; settings.KAISTUDY_URL = ''; sys.argv = ['agent']; runpy.run_module('agent', run_name='__main__')"

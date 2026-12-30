@@ -2,13 +2,14 @@
 
 uv run python -m agent               连续对话
 uv run python -m agent "你的问题"    只问一次，不保存，也不带记忆
+uv run python -m agent --version     看版本号
 """
 from __future__ import annotations
 
 import asyncio
 import sys
 
-from agent import cli
+from agent import cli, settings
 from agent.harness import knowledge
 from agent.harness.commands import Notice, expand, interpret
 from agent.harness.runner import run_agent
@@ -55,6 +56,9 @@ if __name__ == "__main__":
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     question = " ".join(sys.argv[1:]).strip()
+    if question == "--version":
+        print(f"KAIgent v{settings.VERSION}")
+        sys.exit()
     try:
         asyncio.run(once(question) if question else cli.main())
     except KeyboardInterrupt:

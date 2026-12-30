@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 load_dotenv(PROJECT_ROOT / ".env")
 

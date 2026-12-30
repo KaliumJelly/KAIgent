@@ -616,7 +616,7 @@ def _last_model() -> str:
 
 
 def _greet(write: Callable[[str], None], toolbox: Toolbox) -> None:
-    write(f"KAIgent · {models.current().model}")
+    write(f"KAIgent v{settings.VERSION} · {models.current().model}")
     write(t(HELP))
     if prefs.broken:
         write(t("{file} 读不出来，先用默认设置。", file=prefs.file()))

@@ -23,6 +23,7 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+from agent import settings
 from agent.harness import images, knowledge, trash
 from agent.harness.chat import NothingToResume, SessionDeleted
 from agent.harness.commands import Notice, interpret, listed
@@ -58,7 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 limiter = Limiter(key_func=get_remote_address)
-app = FastAPI(title="KAIgent API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="KAIgent API", version=settings.VERSION, lifespan=lifespan)
 app.state.limiter = limiter
 
 
