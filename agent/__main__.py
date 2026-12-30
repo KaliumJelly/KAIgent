@@ -31,6 +31,9 @@ async def once(question: str) -> None:
         if question.startswith("/"):
             await toolbox.schemas()
             said = await interpret(question, toolbox)
+            if isinstance(said, Notice) and said.action in ("new", "resume", "think", "exit"):
+                print("只问一次时用不上这个命令。运行 uv run python -m agent 开始连续对话再用。")
+                return
             if isinstance(said, Notice):
                 text, job = (said.text, None) if said.action != "kb" else await knowledge.command(said.value, toolbox)
                 print(text, flush=True)

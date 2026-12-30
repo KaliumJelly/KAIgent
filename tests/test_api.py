@@ -170,6 +170,17 @@ def test_background_runs_need_the_key(client, monkeypatch):
     assert client.get("/runs/x/events").status_code == 401
 
 
+def test_the_mode_can_be_changed_only_where_writes_can_be_confirmed(client):
+    refused = ask(client, "/mode auto", session_id="会话").json()
+    assert refused["stop_reason"] == "notice" and "这里不能用 /mode" in refused["answer"]
+    assert chat.default_sessions().permission("会话")[0] == "manual"
+    started = client.post("/runs", json={"question": "/mode auto"}).json()
+    assert started["run_id"] is None and "换成 Auto" in started["notice"]
+    assert chat.default_sessions().permission(started["session_id"])[0] == "auto"
+    queued = client.post(f"/runs/{started['session_id']}/queue", json={"text": "/mode manual"}).json()
+    assert "换成 Manual" in queued["notice"] and chat.default_sessions().permission(started["session_id"])[0] == "manual"
+
+
 def test_async_query(client):
     task_id = client.post("/query/async", json={"question": "问题"}).json()["task_id"]
     assert client.get(f"/query/result/{task_id}").json() == {"status": "pending"}

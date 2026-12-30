@@ -164,6 +164,7 @@ def ask(question: str, ids: Iterable[str]) -> str:
 def parse(rest: str) -> tuple[list[Path], str]:
     """/image 后面的内容分成图片和问题。第一项一定是图片，后面的是存在的图片文件时也算。"""
     paths: list[Path] = []
+    rest = rest.strip().removeprefix("& ")  # 拖进 PowerShell 的路径前面有 &
     while rest := rest.strip():
         found = re.match(r'"([^"]+)"|\'([^\']+)\'|(\S+)', rest)
         path = Path(found[1] or found[2] or found[3]).expanduser()

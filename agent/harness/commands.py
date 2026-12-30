@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from agent.harness import memory, permission
 from agent.harness.runner import COMPACT_COMMAND
 from agent.harness.toolbox import Toolbox
 from agent.llm import models
@@ -17,11 +18,19 @@ BUILTIN = {
     "compact": "压缩这个会话的上下文",
     "model": "看有哪些模型，或者换一个：/model 名称",
     "think": "看或者换思考等级：/think high",
+    "mode": "看或者换写文件的授权模式：/mode auto 直接写，/mode manual 先问你",
     "kb": "管理知识库：/kb 列出，/kb add 文件路径，/kb remove 名称",
     "image": "带图片提问：/image 图片路径 问题",
+    "memory": "看长期记忆：/memory 列出，/memory 名称 看内容",
     "new": "开始新会话",
-    "resume": "继续没有答完的问题",
+    "resume": "继续没有答完的问题；命令行里还可以列出和打开以前的会话",
+    "exit": "退出命令行",
     "help": "列出全部命令，只输入 / 也可以",
+}
+
+MODES = {
+    permission.AUTO: "写文件不再问你。外部 MCP 工具不包括在内，仍然每次都问",
+    permission.MANUAL: "写文件前都先问你，以前选的“以后都允许”也作废",
 }
 
 
@@ -34,16 +43,16 @@ class Ask:
 
 @dataclass(frozen=True)
 class Notice:
-    """不用问模型，直接告诉用户。action 是还要由入口做的事：new、resume、think（value 是等级），
-    或者 kb、image（value 是后面的内容，交给 knowledge.command 和 images.parse）。"""
+    """不用问模型，直接告诉用户。action 是还要由入口做的事：new、exit、think（value 是等级）、mode（value 是模式），
+    或者 resume、kb、image（value 是后面的内容，kb 和 image 交给 knowledge.command 和 images.parse）。"""
 
     text: str
     action: str | None = None
     value: str | None = None
 
 
-async def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) -> Ask | Notice:
-    """thinking 是这个会话现在的思考等级。"""
+async def interpret(text: str, toolbox: Toolbox, thinking: str | None = None, mode: str | None = None) -> Ask | Notice:
+    """thinking 和 mode 是这个会话现在的思考等级和授权模式。mode 不填，说明这个入口不能换模式。"""
     found = COMMAND.fullmatch(text.strip())
     if not found:
         return Ask(text)
@@ -55,7 +64,13 @@ async def interpret(text: str, toolbox: Toolbox, thinking: str | None = None) ->
     if name == "new":
         return Notice("开始新会话。", "new")
     if name == "resume":
-        return Notice("继续没有答完的问题。", "resume")
+        return Notice("继续没有答完的问题。", "resume", rest)
+    if name == "exit":
+        return Notice("这里不用退出，/exit 只用于命令行。", "exit")
+    if name == "memory":
+        return Notice(memory.show(memory.default_memory(), rest))
+    if name == "mode":
+        return _mode(rest, mode)
     if name == "kb":
         return Notice("", "kb", rest)
     if name == "image":
@@ -131,6 +146,16 @@ def _model(name: str) -> Notice:
         return Notice(f"没有换：{exc}")
     models.use(chosen)
     return Notice(f"之后的问题用 {chosen.name}（{chosen.model}），正在回答的不受影响。重启后恢复成配置里的。")
+
+
+def _mode(wanted: str, now: str | None) -> Notice:
+    if now is None:
+        return Notice("这里不能用 /mode。命令行和 /runs 接口可以，网页在左边的“写文件”里换。")
+    if not wanted:
+        return Notice(f"现在是 {now.capitalize()}：{MODES[now]}。用 /mode auto 或 /mode manual 换。")
+    if (wanted := wanted.lower()) not in MODES:
+        return Notice(f"没有换：没有 {wanted} 这个模式，只有 auto 和 manual。")
+    return Notice(f"这个会话换成 {wanted.capitalize()}：{MODES[wanted]}。", "mode", wanted)
 
 
 def _think(level: str, now: str | None) -> Notice:

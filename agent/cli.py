@@ -1,45 +1,67 @@
 """命令行：连续对话，回答过程中也能输入。
 
-运行都交给 harness/runs.py，这里只管读输入和显示事件。输入行固定在最下面，正在写的那一行显示在它上面，写完一行就往上滚，
-所以边输出边输入不会混在一起。标准库的 input() 做不到这一点，中文输入法的候选框也会被打乱，因此用 prompt_toolkit。
+运行都交给 harness/runs.py，这里只管处理输入和显示事件。真实终端里怎么显示见 terminal.py；用管道或重定向时输出原始文本。
 """
 from __future__ import annotations
 
 import asyncio
 import difflib
 import json
+import logging
+import re
 import sys
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from agent.harness import images, knowledge, trash
-from agent.harness.chat import NothingToResume
+from agent import markdown, settings
+from agent.harness import images, knowledge, permission, trash
+from agent.harness.chat import NothingToResume, SessionDeleted
 from agent.harness.commands import COMMAND, Ask, Notice, interpret, listed
-from agent.harness.runs import APPROVAL, RUNNING, Conflict, Runs
-from agent.harness.sessions import default_sessions
+from agent.harness.runs import APPROVAL, IDLE, RUNNING, Conflict, Runs
+from agent.harness.sessions import Recent, default_sessions
 from agent.harness.tidy import tidy_on_start
 from agent.harness.toolbox import Toolbox, open_toolbox
 from agent.harness.tools import files
 from agent.llm import models
 from agent.runtime.control import Event
 
-HELP = "输入 / 看命令。回答时直接输入是插话，以 + 开头是排队。Ctrl+C 停止回答，空闲时退出。"
+logger = logging.getLogger(__name__)
+
+HELP = "输入 / 看命令。回答时直接输入是插话，以 + 开头是排队。Ctrl+J 换行，Ctrl+C 停止回答，空闲时退出。"
 CHOICES = {"y": "once", "a": "always", "n": "deny"}
 SHOWN_ARGUMENTS = 100
 SHOWN_CHANGE = 60  # 确认写入时最多显示几行
+RECENT = 10  # /resume 列出几个会话
+AFTER_BLANK = re.compile(r"\n[ \t]*\n.{0,20}\Z")  # 空行后面刚开始写，这时才看得出上一个列表是不是写完了
+PATIENCE_S = 0.3  # 命令这么久还没处理完，就先让用户接着输入
 
 
 class Chat:
-    """一个命令行窗口。write 显示完整的一行，live 显示正在写的那一行。"""
+    """一个命令行窗口。write 显示完整的一行，live 显示正在写的部分。
+    block 显示写完的一块 Markdown；不填就不排版，每写完一行原样显示。"""
 
-    def __init__(self, runs: Runs, toolbox: Toolbox, write: Callable[[str], None], live: Callable[[str], None] = lambda text: None):
-        self._runs, self._toolbox, self._write, self._live = runs, toolbox, write, live
+    def __init__(
+        self,
+        runs: Runs,
+        toolbox: Toolbox,
+        write: Callable[[str], None],
+        live: Callable[[str], None] = lambda text: None,
+        block: Callable[[str], None] | None = None,
+    ):
+        self._runs, self._toolbox, self._write, self._live, self._block = runs, toolbox, write, live, block
         self.session_id = uuid.uuid4().hex
         self.thinking: str | None = None
-        self.state = "idle"
+        self.mode = permission.MANUAL
+        self.used: int | None = None  # 最近一次请求用了多少上下文
+        self.state = IDLE
+        self.leaving = False  # 用户要退出
+        self._found: list[Recent] = []  # 上次列出的会话，/resume 序号 按它来
         self._run_id = ""
-        self._line = ""  # 正在写的回答里，还没换行的部分
+        self._line = ""  # 正在写的回答里，还没显示完整的部分
+        self._spaced = False  # 下一块前面要不要空一行
+        self._level: tuple[str, str | None, str] = ("", None, "")  # 状态栏里的思考等级，以及它是按哪个模型和选择算的
         self._approval: list[dict[str, Any]] = []
         self._unseen: dict[tuple[int, int], dict[str, Any]] = {}  # 开始看的时候已经在跑的工具
         self._watching: asyncio.Task[None] | None = None
@@ -57,12 +79,28 @@ class Chat:
                 await self._interrupt(text)
             else:
                 await self._ask(text)
-        except (Conflict, NothingToResume) as exc:
+        except (Conflict, NothingToResume, SessionDeleted) as exc:
             self._write(str(exc))
+        except Exception as exc:  # 一条命令出错，不能让整个程序退出
+            logger.error("处理输入时出错", exc_info=exc)
+            self._write(f"没有做成：{type(exc).__name__}: {exc}")
+
+    def say(self, text: str) -> None:
+        self._write(text)
+
+    def status(self) -> list[str]:
+        """状态栏：模型、思考等级、授权模式，以及上下文用了多少。"""
+        model = models.current()
+        if self._level[:2] != (model.name, self.thinking):  # 换成不支持这个等级的模型时，level 会记一条警告，不能每次刷新都调用
+            self._level = (model.name, self.thinking, model.level(self.thinking))
+        parts = [model.model, f"思考 {self._level[2]}", self.mode.capitalize()]
+        if self.used:
+            parts.append(f"上下文 {_short(self.used)} / {_short(model.window)}")
+        return parts
 
     async def interrupt(self) -> bool:
         """Ctrl+C。正在回答时停下，返回 True；空闲时返回 False，表示退出。"""
-        if self.state == "idle":
+        if self.state == IDLE:
             return False
         try:
             left = await self._runs.stop(self.session_id)
@@ -96,7 +134,7 @@ class Chat:
 
     async def _interpret(self, text: str) -> Ask | Notice:
         """/image 在这里读本机的图片，变成带图片的问题。"""
-        said = await interpret(text, self._toolbox, self.thinking)
+        said = await interpret(text, self._toolbox, self.thinking, self.mode)
         if isinstance(said, Ask) or said.action != "image":
             return said
         try:
@@ -111,9 +149,15 @@ class Chat:
         if notice.action == "think":
             self.thinking = notice.value
         elif notice.action == "new":
-            self.session_id = uuid.uuid4().hex
+            self._open(uuid.uuid4().hex)
+        elif notice.action == "exit":
+            self.leaving = True
+            return
+        elif notice.action == "mode":
+            await self._set_mode(notice)
+            return
         elif notice.action == "resume":
-            await self._resume()
+            await (self._pick(notice.value) if notice.value else self._resume())
             return
         elif notice.action == "kb":
             text, job = await knowledge.command(notice.value, self._toolbox)
@@ -125,30 +169,79 @@ class Chat:
             return
         self._write(notice.text)
 
-    async def _resume(self) -> None:
-        """继续这个会话里没答完的；这是新会话时，回到最近的一个会话。"""
+    def _open(self, session_id: str) -> None:
+        """换到另一个会话。"""
+        self.session_id = session_id
+        self._measure()
+
+    def _measure(self) -> None:
+        """更新状态栏里会变的内容。"""
         sessions = default_sessions()
-        if not sessions.load(self.session_id):
-            recent = sessions.recent(1)
-            if not recent:
-                self._write("还没有以前的会话。")
-                return
-            self.session_id, title = recent[0]
-            self._write(f"回到会话：{title}")
-        turn = sessions.load(self.session_id)[-1]
-        if turn.run:
-            self._write("最后一个问题已经答完，可以接着问。")
+        usage, self.mode = sessions.usage(self.session_id), sessions.permission(self.session_id)[0]
+        self.used = usage and usage["input"] + usage["output"]
+
+    async def _set_mode(self, notice: Notice) -> None:
+        going_on = self._runs.set_mode(self.session_id, notice.value)
+        self.mode = notice.value
+        self._write(notice.text)
+        if going_on:  # 等着确认的写入都不用再问
+            self._approval, self.state = [], RUNNING
+        elif self.state == APPROVAL:
+            await self._still_waiting()
+
+    async def _resume(self) -> None:
+        """继续这个会话里没答完的；没有的话，列出最近的会话。"""
+        turns = default_sessions().load(self.session_id)
+        if not turns or turns[-1].run:
+            self._list()
             return
-        self._write(f"继续：{turn.question}")
         await self._runs.resume(self.session_id, self.thinking)
+        self._write(f"继续：{turns[-1].question}")
         self._watch()
+
+    def _list(self) -> None:
+        self._found = default_sessions().latest(RECENT)
+        if not self._found:
+            self._write("还没有以前的会话。")
+            return
+        self._write("最近的会话：")
+        for number, one in enumerate(self._found, 1):
+            note = {"stopped": "（没答完）", "running": "（正在回答）"}.get(one.state, "")
+            here = "（当前）" if one.id == self.session_id else ""
+            self._write(f"  {number:>2}  {one.at:%Y-%m-%d %H:%M}  {one.title}{note}{here}")
+        self._write("输入 /resume 序号 打开。")
+
+    async def _pick(self, number: str) -> None:
+        """打开列表里的一个会话。序号按上次显示的列表算，之后有新会话也不会选错。"""
+        if not self._found:
+            self._list()
+            return
+        if not number.isdecimal() or not 0 < int(number) <= len(self._found):
+            self._write(f"没有第 {number} 个，可以选 1 到 {len(self._found)}。输入 /resume 重新列出。")
+            return
+        chosen, sessions = self._found[int(number) - 1], default_sessions()
+        turns = [] if sessions.is_deleted(chosen.id) else sessions.load(chosen.id)
+        if not turns:
+            self._write(f"会话“{chosen.title}”已经删除，打不开。")
+            return
+        self._open(chosen.id)
+        self._write(f"打开会话：{chosen.title}\n")
+        self._write(f"› {turns[-1].question}")
+        if turns[-1].run:
+            self._text(turns[-1].run.answer)
+            self._end_line()
+            self._write("")
+        elif sessions.is_running(turns[-1].id):
+            self._write("这个问题正在别的窗口里回答。")
+        else:
+            self._write("这个问题没有答完。输入 /resume 继续，或者直接问新的。")
 
     async def _interrupt(self, text: str) -> None:
         """回答过程中的输入：命令、排队或者插话。"""
         queued = text.startswith("+")
         said = await self._interpret(text[1:].strip() if queued else text)
         if isinstance(said, Notice):
-            if said.action in ("new", "resume"):
+            if said.action in ("new", "resume", "exit"):
                 self._write("正在回答，先按 Ctrl+C 停止。")
             else:
                 await self._notice(said)
@@ -163,18 +256,23 @@ class Chat:
 
     async def _decide(self, text: str) -> None:
         choice = CHOICES.get(text.lower())
+        said = await self._interpret(text) if choice is None and COMMAND.fullmatch(text) else None
+        if isinstance(said, Notice) and said.action not in ("new", "resume", "exit"):
+            await self._notice(said)
+            return
         if choice is None:
             self._write("先选 y、a 或 n；不想管它就按 Ctrl+C，再问别的。")
             return
         one = self._approval.pop(0)
         result = await self._runs.decide(self.session_id, one["step"], one["number"], choice)
         if result["waiting"]:
-            # 选了“以后都允许”时，同一个工具的其他调用也不用再问
-            left = await self._snapshot()
-            self._approval = left["approval"]
-            self._show_approval()
+            await self._still_waiting()  # 选了“以后都允许”时，同一个工具的其他调用也不用再问
         else:
             self._approval, self.state = [], RUNNING
+
+    async def _still_waiting(self) -> None:
+        self._approval = (await self._snapshot())["approval"]
+        self._show_approval()
 
     def _watch(self) -> None:
         self.state = RUNNING
@@ -189,10 +287,12 @@ class Chat:
             await events.aclose()
 
     async def _show_all(self) -> None:
-        async for event in self._runs.events(self.session_id):
-            self._show(event)
-        self.state = "idle"
-        self._live("")
+        try:
+            async for event in self._runs.events(self.session_id):
+                self._show(event)
+        finally:
+            self.state = IDLE
+            self._live("")
 
     def _show(self, event: Event) -> None:
         kind = event["type"]
@@ -200,11 +300,14 @@ class Chat:
             self._run_id = event["run"] or ""
             self._recap(event)
             self._text(event["text"])
+            if event["state"] == IDLE:  # 还没开始看就结束了，后面没有事件
+                self._ended(event["stop_reason"])
             if event["approval"]:
                 self._approval, self.state = event["approval"], APPROVAL
                 self._show_approval()
         elif kind == "run_start":
             self._run_id, self.state = event["run"], RUNNING
+            self._measure()
             if event["seq"] == 1 and self._line == "":
                 self._write(f"› {event['question']}")
         elif kind == "text":
@@ -212,12 +315,13 @@ class Chat:
         elif kind == "thinking":
             self._live(self._line or "思考中…")
         elif kind == "restart":
-            self._line = ""
-            self._write("  连接断开，重新生成。")
+            self._line, self._spaced = "", False
+            self._write("  连接断开，重新生成，刚才这段作废。")
         elif kind == "tool_start":
             self._end_line()
             self._unseen.pop((event["step"], event["number"]), None)
             self._tool(event)
+            self._measure()
             self._live("查资料中…")
         elif kind == "tool_end":
             if call := self._unseen.pop((event["step"], event["number"]), None):
@@ -232,12 +336,20 @@ class Chat:
             self._end_line()
             self._write(f"  插话已交给模型：{event['text']}")
         elif kind == "run_end":
-            self._end_line()
-            if event["reason"] == "error":
-                self._write(f"运行失败：{event['error']}。输入 /resume 可以继续。")
-            elif event["reason"] in ("step_limit", "context_limit", "length"):
-                self._write(f"（没有查完就结束了，原因：{event['reason']}）")
-            self._write("")
+            self._ended(event["reason"], event["error"])
+
+    def _ended(self, reason: str | None, error: str | None = None) -> None:
+        """一次运行结束了。reason 见 runtime/control.py，不知道原因时是空的。"""
+        self._end_line()
+        self._measure()
+        if reason == "compact":  # 压缩的结果不是模型写的，没有正文事件
+            turns = default_sessions().load(self.session_id)
+            self._write(next(turn.run.answer for turn in reversed(turns) if turn.run and turn.run.stop_reason == "compact"))
+        elif reason in ("error", None):
+            self._write(f"{f'运行失败：{error}' if error else '停在半路，没有答完'}。输入 /resume 可以继续。")
+        elif reason in ("step_limit", "context_limit", "length"):
+            self._write(f"（没有查完就结束了，原因：{reason}）")
+        self._write("")
 
     def _recap(self, snapshot: Event) -> None:
         """开始看之前已经完成的步骤：刚开始的一小段，或者继续以前没答完的。"""
@@ -261,15 +373,31 @@ class Chat:
             self._write(f"  × {call['name']}：{' '.join(str(call['result']).split())[:200]}")
 
     def _text(self, text: str) -> None:
-        *whole, self._line = (self._line + text).split("\n")
-        for line in whole:
-            self._write(line)
+        if self._block is None:
+            *whole, self._line = (self._line + text).split("\n")
+            for line in whole:
+                self._write(line)
+        else:
+            whole, self._line = [], self._line + text
+            if "\n" in text or AFTER_BLANK.search(self._line):
+                whole, self._line = markdown.split(self._line)
+            for block in whole:
+                self._show_block(block)
         self._live(self._line)
 
+    def _show_block(self, block: str) -> None:
+        if self._spaced:
+            self._write("")
+        self._block(block)
+        self._spaced = True
+
     def _end_line(self) -> None:
-        if self._line:
+        """正在写的部分到此为止。"""
+        if self._block and self._line.strip():
+            self._show_block(self._line)
+        elif self._line and self._block is None:
             self._write(self._line)
-        self._line = ""
+        self._line, self._spaced = "", False
         self._live("")
 
     def _show_approval(self) -> None:
@@ -277,6 +405,14 @@ class Chat:
             for line in describe(self._approval[0]):
                 self._write(line)
             self._write("允许吗？y 这一次，a 以后都允许，n 不允许")
+
+
+def _short(tokens: int) -> str:
+    """1234 写成 1.2K，1000000 写成 1M。"""
+    for size, unit in ((1_000_000, "M"), (1_000, "K")):
+        if tokens >= size:
+            return f"{tokens / size:.1f}".removesuffix(".0") + unit
+    return str(tokens)
 
 
 def _plain_json(arguments: str) -> str:
@@ -305,19 +441,33 @@ def _cut(lines: list[str]) -> list[str]:
     return [f"    {line}" for line in lines[:SHOWN_CHANGE]] + more
 
 
-async def talk(chat: Chat, read: Callable[[], Awaitable[str]]) -> None:
-    """一直读输入，直到用户退出。read 遇到 Ctrl+C 抛出 KeyboardInterrupt，输入结束抛出 EOFError。"""
-    while True:
-        try:
-            text = await read()
-        except KeyboardInterrupt:
-            if not await chat.interrupt():
+async def talk(chat: Chat, read: Callable[[], Awaitable[str]], patience: float | None = None) -> None:
+    """一直读输入，直到用户退出。read 遇到 Ctrl+C 抛出 KeyboardInterrupt，输入结束抛出 EOFError。
+    patience 是一条输入处理多久还没完，就先读下一条；不填就一直等。上传大文件、连接 MCP 服务器时会很久。"""
+    doing: asyncio.Task[None] | None = None
+    try:
+        while not chat.leaving:
+            try:
+                text = await read()
+            except KeyboardInterrupt:
+                if doing and not doing.done():
+                    doing.cancel()
+                    await asyncio.wait({doing})
+                    chat.say("已取消刚才的命令。")
+                elif not await chat.interrupt():
+                    return
+                continue
+            except EOFError:
+                await chat.quiet()  # 输入是从文件来的，等最后一个问题答完
                 return
-            continue
-        except EOFError:
-            await chat.quiet()  # 输入是从文件来的，等最后一个问题答完
-            return
-        await chat.enter(text)
+            if doing and not doing.done():
+                chat.say("上一条命令还没处理完，这条没有处理，按上键可以找回。按 Ctrl+C 取消上一条。")
+                continue
+            doing = asyncio.create_task(chat.enter(text))
+            await asyncio.wait({doing}, timeout=patience)
+    finally:
+        if doing and not doing.done():
+            doing.cancel()
 
 
 async def main() -> None:
@@ -342,45 +492,44 @@ def _greet(write: Callable[[str], None], toolbox: Toolbox) -> None:
 
 
 async def _terminal(runs: Runs, toolbox: Toolbox) -> None:
-    from prompt_toolkit import PromptSession
-    from prompt_toolkit.completion import Completer, Completion
-    from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.patch_stdout import patch_stdout
 
-    tail = ""
+    from agent.terminal import Terminal
 
-    class Commands(Completer):
-        def get_completions(self, document: Any, event: Any) -> Any:
-            typed = document.text_before_cursor
-            if typed.startswith("/") and " " not in typed:
-                for name, text in listed(toolbox).items():
-                    if name.startswith(typed[1:].lower()):
-                        yield Completion(f"/{name} ", -len(typed), display=f"/{name}", display_meta=text)
-
-    def live(text: str) -> None:
-        nonlocal tail
-        tail = text
-        session.app.invalidate()
-
-    keys = KeyBindings()
-
-    @keys.add("c-c")
-    def _(event: Any) -> None:
-        if event.current_buffer.text and chat.state == "idle":
-            event.current_buffer.reset()  # 先清掉打了一半的字
-        else:
-            event.app.exit(exception=KeyboardInterrupt, style="class:aborting")
-
-    session: PromptSession[str] = PromptSession(
-        lambda: [("", f"{tail}\n" if tail else ""), ("bold", "› ")], completer=Commands(), complete_while_typing=True, key_bindings=keys
-    )
-    with patch_stdout(raw=True):
-        chat = Chat(runs, toolbox, print, live)
-        print("正在连接工具…")
+    terminal = Terminal(lambda: listed(toolbox), lambda: chat.status(), lambda: chat.state == IDLE)
+    chat = Chat(runs, toolbox, terminal.write, terminal.live, terminal.block)
+    with patch_stdout(raw=True), _logged(terminal.write):
+        terminal.write("正在连接工具…")
         await toolbox.schemas()
-        _greet(print, toolbox)
-        await talk(chat, session.prompt_async)
+        _greet(terminal.write, toolbox)
+        await talk(chat, terminal.read, PATIENCE_S)
         await chat.close()
+        await terminal.close()
+
+
+@contextmanager
+def _logged(write: Callable[[str], None]) -> Iterator[None]:
+    """警告在屏幕上只显示一句话；完整的记录，包括出错的位置，写进 data/cli.log。"""
+
+    class Screen(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.levelno == logging.WARNING:  # 错误另外有说明
+                loop.call_soon_threadsafe(write, f"  提示：{record.getMessage()}")
+
+    loop = asyncio.get_running_loop()
+    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    screen, file = Screen(), logging.FileHandler(settings.DATA_DIR / "cli.log", encoding="utf-8", delay=True)
+    file.setLevel(logging.WARNING)
+    file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    ours, everything = logging.getLogger("agent"), logging.getLogger()
+    ours.addHandler(screen)
+    everything.addHandler(file)
+    try:
+        yield
+    finally:
+        ours.removeHandler(screen)
+        everything.removeHandler(file)
+        file.close()
 
 
 async def _plain(runs: Runs, toolbox: Toolbox) -> None:

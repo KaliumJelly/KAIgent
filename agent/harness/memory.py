@@ -448,6 +448,23 @@ def _letters(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
+def show(memory: Memory, name: str) -> str:
+    """/memory 后面的内容：不填就列出全部文件，填了就看这一份。只读。"""
+    files = memory.files()
+    if not files:
+        return "还没有长期记忆。"
+    if not name:
+        texts = {file: memory.read(file)[0] for file in files}
+        lines = [f"  {file}：{_summary(file, text) if _kind(file).load == 'index' else f'{len(text.splitlines())} 行'}" for file, text in texts.items()]
+        return "\n".join(["长期记忆：", *lines, "用 /memory 名称 看内容。修改和删除在网页里。"])
+    wanted = name.lower().removesuffix(".md")
+    found = [file for file in files if wanted in (file.lower().removesuffix(".md"), Path(file).stem.lower())]
+    if len(found) != 1:
+        return f"{'有几份同名的，写全名称' if found else f'没有 {name}'}。现有：{'、'.join(found or files)}"
+    text, version = memory.read(found[0])
+    return f"{found[0]}（版本 {version}）\n\n{text or '没有内容'}"
+
+
 @cache
 def default_memory() -> Memory:
     return Memory(settings.DATA_DIR / "memory", settings.DATA_DIR / "kaigent.db")

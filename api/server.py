@@ -153,10 +153,13 @@ def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
         store.popitem(last=False)
 
 
-async def _interpret(text: str, session_id: str, attached: list[str]) -> Notice | str:
-    """“/”开头的命令，返回要告诉用户的话；其他的返回要问的问题。"""
-    said = await interpret(text, app.state.toolbox, THINKING.get(session_id))
+async def _interpret(text: str, session_id: str, attached: list[str], attended: bool = True) -> Notice | str:
+    """“/”开头的命令，返回要告诉用户的话；其他的返回要问的问题。attended：有人能确认写入，才能换授权模式。"""
+    mode = app.state.runs.mode(session_id) if attended else None
+    said = await interpret(text, app.state.toolbox, THINKING.get(session_id), mode)
     if isinstance(said, Notice):
+        if said.action == "mode":
+            app.state.runs.set_mode(session_id, said.value)
         if said.action == "think":
             _keep(THINKING, session_id, said.value)
         if said.action == "kb":
@@ -170,7 +173,7 @@ async def _answer(
 ) -> dict[str, Any]:
     session_id = payload.session_id or uuid.uuid4().hex
     # 同一会话的问题按顺序处理，不同会话互不等待。
-    question = await _interpret(payload.question, session_id, payload.images)
+    question = await _interpret(payload.question, session_id, payload.images, attended=False)
     if isinstance(question, Notice):
         text = "这个接口不能用 /new 和 /resume。" if question.action in ("new", "resume") else question.text
         return {"answer": text, "session_id": session_id, "stop_reason": "notice", "elapsed_s": 0.0}

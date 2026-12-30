@@ -1,5 +1,6 @@
 """命令行：连续对话、插话、排队、停止、继续和确认。"""
 import asyncio
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,7 +9,10 @@ import pytest
 
 from agent import cli
 from agent.cli import Chat, talk
-from tests.test_loop import FakeToolbox, says
+from agent.harness import commands
+from agent.harness.chat import SessionDeleted
+from agent.terminal import last_rows, safe
+from tests.test_loop import FakeToolbox, call, says
 from tests.test_permission import write, written
 from tests.test_runs import Stage, look, script, users
 
@@ -21,10 +25,12 @@ def stage(tmp_path, monkeypatch):
 
 
 class Terminal:
-    def __init__(self, stage):
+    def __init__(self, stage, blocks=False):
+        """blocks：像真实终端那样按块显示 Markdown，这里在每块外面加上尖括号。"""
         self.lines, self.tail = [], ""
         self.runs = stage.runs()
-        self.chat = Chat(self.runs, FakeToolbox(stage.lookup), self.lines.append, self.live)
+        block = (lambda text: self.lines.append(f"<{text}>")) if blocks else None
+        self.chat = Chat(self.runs, FakeToolbox(stage.lookup), self.lines.append, self.live, block)
 
     def live(self, text):
         self.tail = text
@@ -103,22 +109,258 @@ def test_ctrl_c_stops_first_and_leaves_when_idle(stage):
         return terminal
 
     terminal = asyncio.run(play())
-    assert "已停止" in terminal.text and "继续：第一问" in terminal.text and "已经答完" in terminal.text
+    assert "已停止" in terminal.text and "继续：第一问" in terminal.text and "最近的会话" in terminal.text
     assert stage.sessions.load(terminal.chat.session_id)[0].run.answer == "好"
 
 
-def test_resume_goes_back_to_the_latest_conversation(stage):
+def test_resume_lists_the_recent_conversations_and_opens_one(stage):
     async def play():
         first = Terminal(stage)
         await first.type("旧问题")
         await first.done()
+        second = Terminal(stage)
+        stage.hold("模型2")
+        await second.type("没答完的")
+        await stage.at("模型2")
+        await second.chat.interrupt()
+        stage.gates.clear()
+
         later = Terminal(stage)
+        await later.type("/resume 1")  # 还没看过列表，不能凭序号选
+        assert later.chat.session_id not in (first.chat.session_id, second.chat.session_id)
+        shown = [re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d", "时间", line) for line in later.lines[1:4]]
+        assert shown == ["   1  时间  没答完的（没答完）", "   2  时间  旧问题", "   3  时间  建表（没答完）"]
+        await first.type("旧会话有了新问题")  # 列表的顺序变了，序号仍然按显示的算
+        await first.done()
+        await later.type("/resume 1")
+        assert later.chat.session_id == second.chat.session_id and "› 没答完的" in later.lines and "没有答完" in later.lines[-1]
         await later.type("/resume")
-        assert later.chat.session_id == first.chat.session_id and "回到会话：旧问题" in later.text
+        await later.done()
+        assert stage.sessions.load(second.chat.session_id)[-1].run.answer == "好"
+        await later.type("/resume 2")
+        assert later.chat.session_id == first.chat.session_id and later.lines[-3:] == ["› 旧会话有了新问题", "好", ""]
+        await later.type("/resume 9")
+        await later.type("/resume 一")
+        assert "没有第 9 个" in later.text and "没有第 一 个" in later.text and later.chat.session_id == first.chat.session_id
+        await later.type("/resume")
+        assert "旧问题（当前）" in later.text
+        stage.sessions.delete(second.chat.session_id)
+        await later.type("/resume 2")
+        assert "已经删除，打不开" in later.text and later.chat.session_id == first.chat.session_id
         await later.type("/new")
         assert later.chat.session_id != first.chat.session_id
 
     asyncio.run(play())
+
+
+def test_the_list_is_limited(stage):
+    for number in range(12):
+        stage.sessions.start(f"会话{number}", f"问题{number}", None)
+    found = stage.sessions.latest(10)
+    assert [one.title for one in found] == [f"问题{number}" for number in range(11, 1, -1)] and {one.state for one in found} == {"stopped"}
+
+
+def test_exit(stage):
+    async def play():
+        terminal = Terminal(stage)
+        typed = iter(["/exit", "不会读到这里"])
+
+        async def read():
+            return next(typed)
+
+        await talk(terminal.chat, read)
+        assert next(typed) == "不会读到这里"
+        stage.hold("模型1")
+        busy = Terminal(stage)
+        await busy.type("问题")
+        await stage.at("模型1")
+        await busy.type("/exit")
+        assert not busy.chat.leaving and "先按 Ctrl+C" in busy.text
+        await busy.chat.interrupt()
+
+    asyncio.run(play())
+
+
+def test_the_mode_is_kept_for_this_conversation_only(stage):
+    async def play():
+        terminal = Terminal(stage)
+        await terminal.type("/mode")
+        assert "现在是 Manual" in terminal.lines[-1]
+        await terminal.type("/mode AUTO")  # 还没有提问过
+        assert "外部 MCP 工具不包括在内" in terminal.lines[-1] and "Auto" in terminal.chat.status()
+        stage.respond = script(says("", write("a.md", "甲", "1")), says("写好了"), says("", write("b.md", "乙", "2")), says("也写好了"))
+        await terminal.type("写文件")
+        await terminal.done()
+        assert written() == {"a.md": "甲"} and "允许吗" not in terminal.text
+        await terminal.type("/mode 随便")
+        assert "没有换" in terminal.lines[-1]
+        other = Terminal(stage)
+        await other.type("写文件")
+        await other.done()
+        assert other.chat.state == "approval" and "Manual" in other.chat.status()
+        await other.type("/think")  # 等确认时也能用命令
+        assert "现在是 default" in other.lines[-1] and other.chat.state == "approval"
+        await other.type("/new")
+        assert "先选 y、a 或 n" in other.lines[-1]
+        await other.type("/mode auto")  # 等于同意
+        await other.done()
+        assert "也写好了" in other.lines and set(written()) == {"a.md", "b.md"}
+        await terminal.type("/new")
+        assert "Manual" in terminal.chat.status()
+
+    asyncio.run(play())
+
+
+def test_auto_still_asks_for_external_tools(stage):
+    async def play():
+        terminal = Terminal(stage)
+        stage.respond = script(says("", write("a.md", "甲", "1"), call("mcp__别的__删除", "{}", "2")), says("好了"))
+        await terminal.type("问题")
+        await terminal.done()
+        await terminal.type("/mode auto")
+        assert terminal.chat.state == "approval" and "要使用 mcp__别的__删除" in terminal.text and written() == {}
+        await terminal.type("n")
+        await terminal.done()
+        assert written() == {"a.md": "甲"} and "好了" in terminal.lines
+
+    asyncio.run(play())
+
+
+def test_memory_can_be_read(stage):
+    async def play():
+        terminal = Terminal(stage)
+        await terminal.type("/memory")
+        assert terminal.lines == ["还没有长期记忆。"]
+        memory = commands.memory.default_memory()
+        memory.edit("user.md", 0, "- 在学注意力\n- 喜欢简短")
+        memory.edit("project/论文.md", 0, "# 论文：在写第二章\n\n- 待办")
+        await terminal.type("/memory")
+        assert "  project/论文.md：论文：在写第二章" in terminal.lines[-1] and "  user.md：2 行" in terminal.lines[-1]
+        for name in ("user.md", "USER", "论文", "project/论文"):
+            await terminal.type(f"/memory {name}")
+            assert ("- 待办" if "论文" in name else "- 喜欢简短") in terminal.lines[-1]
+        await terminal.type("/memory ../kaigent")
+        assert "没有 ../kaigent" in terminal.lines[-1] and stage.asked == []
+
+    asyncio.run(play())
+
+
+def test_markdown_is_shown_block_by_block(stage):
+    async def play():
+        terminal = Terminal(stage, blocks=True)
+        stage.respond = script(says("先查。\n\n- 甲\n- 乙", look("甲", "1")), says("# 结论\n\n第一段\n接着\n\n```\n代码\n\n还有"))
+        await terminal.type("问题")
+        await terminal.done()
+        return terminal
+
+    terminal = asyncio.run(play())
+    assert terminal.lines == [
+        "<先查。>", "", "<- 甲\n- 乙>", '  · lookup {"key": "甲"}',
+        "<# 结论>", "", "<第一段\n接着>", "", "<```\n代码\n\n还有>", "",
+    ]  # fmt: skip
+    assert terminal.tail == ""
+
+
+def test_a_restarted_reply_drops_the_unfinished_block(stage):
+    terminal = Terminal(stage, blocks=True)
+    for event in ({"type": "text", "text": "# 完\n\n半"}, {"type": "restart"}, {"type": "text", "text": "重来"}):
+        terminal.chat._show(event)
+    terminal.chat._end_line()
+    assert terminal.lines == ["<# 完>", "  连接断开，重新生成，刚才这段作废。", "<重来>"]
+
+
+def test_the_status_bar(stage, monkeypatch):
+    usage = {"input": 1, "output": 1}
+    monkeypatch.setattr(stage.sessions, "usage", lambda session_id: usage)
+
+    async def play():
+        terminal = Terminal(stage)
+        assert terminal.chat.status() == ["deepseek-flash", "思考 default", "Manual"]  # 还没有数据
+        await terminal.type("/think high")
+        for tokens, shown in ((850, "851"), (12_345, "12.3K"), (999_999, "1M"), (1_250_000, "1.3M")):
+            usage["input"] = tokens
+            await terminal.type("问题")
+            await terminal.done()
+            assert terminal.chat.status() == ["deepseek-flash", "思考 high", "Manual", f"上下文 {shown} / 1M"]
+
+    asyncio.run(play())
+
+
+def test_context_usage_comes_from_the_last_request(stage):
+    async def play():
+        terminal = Terminal(stage)
+        id = terminal.chat.session_id
+        assert stage.sessions.usage(id) is None
+        stage.respond = script(says("", look("甲", "1")), says("好"), says("已经压缩"), says("好"))
+        stage.hold("甲")
+        await terminal.type("问题")
+        await stage.at("甲")
+        assert stage.sessions.usage(id) == {"input": 1, "output": 1}  # 还没答完时，看已经存下的步骤
+        stage.gates["甲"].set()
+        await terminal.done()
+        assert stage.sessions.usage(id) == {"input": 1, "output": 1} and terminal.chat.used == 2
+        await terminal.type("/compact")
+        await terminal.done()
+        assert stage.sessions.usage(id) is None and terminal.chat.used is None
+        assert any("压缩" in line for line in terminal.lines)  # 结果要告诉用户
+
+    asyncio.run(play())
+
+
+def test_problems_do_not_end_the_program(stage, monkeypatch):
+    async def play():
+        terminal = Terminal(stage)
+        await terminal.type("问题")
+        await terminal.done()
+        stage.sessions.delete(terminal.chat.session_id)
+        await terminal.type("再问")  # 在别的窗口里删掉了
+        assert "已经删除" in terminal.lines[-1] and issubclass(SessionDeleted, ValueError)
+        await terminal.type("/new")
+
+        async def broken(*args):
+            raise OSError("磁盘满了")
+
+        monkeypatch.setattr(terminal.runs, "start", broken)
+        await terminal.type("又问")
+        assert terminal.lines[-1] == "没有做成：OSError: 磁盘满了" and terminal.chat.state == "idle"
+
+    asyncio.run(play())
+
+
+def test_a_slow_command_does_not_block_typing(stage, monkeypatch):
+    async def play():
+        terminal, started = Terminal(stage), []
+
+        async def slow(*args):
+            started.append(args)
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(cli.knowledge, "command", slow)
+        typed = iter(["/kb add 大文件.pdf", "接着问", KeyboardInterrupt, "再问", None, KeyboardInterrupt])
+
+        async def read():
+            text = next(typed)
+            if text is None:
+                await terminal.done()
+                text = next(typed)
+            if text is KeyboardInterrupt:
+                raise KeyboardInterrupt
+            return text
+
+        await asyncio.wait_for(talk(terminal.chat, read, 0.05), 5)
+        assert len(started) == 1 and "这条没有处理" in terminal.text and "已取消" in terminal.text
+        assert questions(stage, terminal.chat.session_id) == ["再问"]
+
+    asyncio.run(play())
+
+
+def test_what_is_being_written_is_folded_to_the_window():
+    assert last_rows("一二三四五", 4, 9) == "一二\n三四\n五" and last_rows("一二三四五", 4, 2) == "三四\n五"
+    assert last_rows("ab\n\n中c", 3, 9) == "ab\n\n中c" and last_rows("", 5, 3) == ""
+
+
+def test_control_characters_never_reach_the_screen():
+    assert safe("第一行\n\t假\x1b[2K\x1b[1A的\r\x07\u202e") == "第一行\n\t假[2K[1A的"
 
 
 def test_writes_are_confirmed_one_by_one(stage):

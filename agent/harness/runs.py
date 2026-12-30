@@ -146,6 +146,19 @@ class Runs:
             return {"run_id": active.control.id if active else None, "waiting": len(left)}
         return {"run_id": self._go_on(session_id, None), "waiting": 0}
 
+    def mode(self, session_id: str) -> str:
+        return default_sessions().permission(session_id)[0]
+
+    def set_mode(self, session_id: str, mode: str) -> bool:
+        """换这个会话的授权模式。正在等确认时换成 Auto，就等于同意，直接接着跑，这时返回 True。"""
+        sessions = default_sessions()
+        sessions.set_mode(session_id, mode)
+        active = self._active.get(session_id)
+        if active is None or active.state != APPROVAL or self._waiting(session_id, sessions.load(session_id)[-1]):
+            return False
+        self._go_on(session_id, None)
+        return True
+
     async def events(self, session_id: str) -> AsyncGenerator[Event, None]:
         """先给出现在的样子（snapshot），再接着给之后的事件，直到这个会话停下来。
 

@@ -18,6 +18,7 @@ dependencies = [
     "python-dotenv>=1.2",
     "python-multipart>=0.0.20",
     "pyyaml>=6.0",
+    "rich>=14",
     "slowapi>=0.1.10",
     "streamlit>=1.56",
     "trafilatura>=2.0",
