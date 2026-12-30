@@ -13,6 +13,7 @@ from agent.harness.rules import RULES
 from agent.harness.store import Store, default_store
 from agent.harness.toolbox import Toolbox
 from agent.harness.tools.page import PAGE_CHARS
+from agent.i18n import t
 from agent.llm import models
 from agent.llm.client import ask
 from agent.llm.types import Message
@@ -196,11 +197,11 @@ async def _compact_now(context: PromptedContext, started: float) -> Run:
     """用户主动压缩，不提问。"""
     done = await context.compact(force=True)
     if done:
-        answer = f"已压缩：上下文从约 {done['before']} token 减到约 {done['after']} token。"
+        answer = t("已压缩：上下文从约 {before} token 减到约 {after} token。", before=done["before"], after=done["after"])
     else:
-        answer = "没有可以压缩的内容。"
+        answer = t("没有可以压缩的内容。")
     if context.summary_failed:
-        answer += "较早的问答没有写成摘要，保留了原文。"
+        answer += t("较早的问答没有写成摘要，保留了原文。")
     elapsed_s = round(time.perf_counter() - started, 2)
     return Run(answer, "compact", elapsed_s, messages=context.messages, token_scale=context.scale)
 

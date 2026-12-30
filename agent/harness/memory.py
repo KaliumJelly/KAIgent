@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from agent import settings
 from agent.harness.compaction import estimate_tokens
+from agent.i18n import listing, t
 
 
 @dataclass(frozen=True)
@@ -446,6 +447,30 @@ class MemoryTools:
 
 def _letters(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
+
+
+def show(memory: Memory, name: str) -> str:
+    """/memory 后面的内容：不填就列出全部文件，填了就看这一份。只读。"""
+    files = memory.files()
+    if not files:
+        return t("还没有长期记忆。")
+    if not name:
+        lines = [f"  {file}  {_about(file, memory.read(file)[0])}" for file in files]
+        return "\n".join([t("长期记忆："), *lines, t("用 /memory 名称 看内容。这里只能看，修改和删除在网页里。")])
+    wanted = name.lower().removesuffix(".md")
+    found = [file for file in files if wanted in (file.lower().removesuffix(".md"), Path(file).stem.lower())]
+    if len(found) != 1:
+        reason = t("有几份同名的，写全名称。") if found else t("没有 {name}。", name=name)
+        return reason + t("现有：{names}", names=listing(found or files))
+    text, version = memory.read(found[0])
+    return t("{file}（版本 {version}）", file=found[0], version=version) + f"\n\n{text or t('没有内容')}"
+
+
+def _about(file: str, text: str) -> str:
+    """列表里的一行说明：项目的标题，其他的有几行。"""
+    if _kind(file).load == "index" and not _kind(file).append:
+        return _summary(file, text)
+    return t("{count} 行", count=len(text.splitlines()))
 
 
 @cache

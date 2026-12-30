@@ -122,6 +122,8 @@ def test_nobody_to_ask_means_no(world):
     plan(world, write("a.md", "甲", "1"))
     run = ask(world, attended=False)
     assert written() == {} and results(run) == [("file_write", False, "unattended")]
+    world.sessions.set_mode("会话", permission.AUTO)  # 在别处换成了 Auto，没有人看着时仍然不写
+    assert results(ask(world, attended=False)) == [("file_write", False, "unattended")] and written() == {}
 
 
 def test_parts_of_one_file_are_asked_one_after_another(world):

@@ -15,6 +15,7 @@ from agent.harness.prompts import steered
 from agent.harness.sessions import default_sessions
 from agent.harness.tidy import tidy_later
 from agent.harness.toolbox import Toolbox
+from agent.i18n import t
 from agent.runtime.control import Control, Event, NeedsApproval
 from agent.runtime.loop import Run
 
@@ -58,7 +59,7 @@ class Runs:
     async def start(self, session_id: str, question: str, thinking: str | None = None) -> str:
         """在后台回答一个问题，返回运行的编号。写入会停下来等确认。正在等确认时问新的问题，等于不管那些写入了。"""
         if default_sessions().is_deleted(session_id):
-            raise SessionDeleted("这个会话已经删除，恢复后才能接着聊")
+            raise SessionDeleted(t("这个会话已经删除，恢复后才能接着聊"))
         active = self._launch(session_id, question, True, thinking)
         await asyncio.sleep(0)  # 让它先把问题存下来，马上停止也不会丢
         return active.control.id
@@ -69,7 +70,7 @@ class Runs:
         """回答一个问题并等到答完，写入直接拒绝。会话正忙时排在后面；调用方放弃等待时，运行也停下。"""
         while busy := self._active.get(session_id):
             if busy.state == APPROVAL:
-                raise Conflict("这个会话正在等用户确认写入")
+                raise Conflict(t("这个会话正在等用户确认写入"))
             await busy.paused.wait()
         active = self._launch(session_id, question, False, thinking)
         run_id, result = active.control.id, active.result
@@ -83,7 +84,7 @@ class Runs:
             return await asyncio.shield(result)
         except asyncio.CancelledError:
             if result.cancelled():  # 不是调用方放弃，是别的客户端点了停止
-                raise Conflict("这次运行被停止了") from None
+                raise Conflict(t("这次运行被停止了")) from None
             if self._active.get(session_id) is active and active.control.id == run_id:
                 await self.stop(session_id)
             raise
@@ -94,7 +95,7 @@ class Runs:
         """插话。要带运行的编号，免得插到下一个问题里。"""
         active = self._active.get(session_id)
         if active is None or active.control.id != run_id or not active.control.steer(text):
-            raise Conflict("这次运行已经结束，插话没有送到")
+            raise Conflict(t("这次运行已经结束，插话没有送到"))
 
     async def queue(self, session_id: str, text: str, thinking: str | None = None) -> dict[str, Any]:
         """排在这个问题后面；已经答完时马上开始。返回运行的编号和前面还有几个。"""
@@ -108,7 +109,7 @@ class Runs:
         """马上停下，返回还没处理的插话和排队消息。已经完成的步骤都在，可以用 resume 继续。"""
         active = self._active.get(session_id)
         if active is None or run_id and active.control.id != run_id:
-            raise Conflict("没有正在进行的运行")
+            raise Conflict(t("没有正在进行的运行"))
         if active.task and not active.task.done():
             active.task.cancel()
             await asyncio.wait({active.task})
@@ -120,31 +121,44 @@ class Runs:
     async def resume(self, session_id: str, thinking: str | None = None) -> str:
         """接着跑没答完的问题，返回运行的编号。"""
         if (active := self._active.get(session_id)) and active.state == RUNNING:
-            raise Conflict("正在回答")
+            raise Conflict(t("正在回答"))
         sessions = default_sessions()
         if sessions.is_deleted(session_id):
-            raise SessionDeleted("这个会话已经删除，恢复后才能接着聊")
+            raise SessionDeleted(t("这个会话已经删除，恢复后才能接着聊"))
         turns = sessions.load(session_id)
         if not turns or turns[-1].run or sessions.is_running(turns[-1].id):
-            raise NothingToResume("没有可以继续的问题，它可能已经答完，或者还在运行")
+            raise NothingToResume(t("没有可以继续的问题，它可能已经答完，或者还在运行"))
         return self._go_on(session_id, thinking)
 
     async def decide(self, session_id: str, step: int, number: int, choice: str) -> dict[str, Any]:
         """决定一个等待确认的写入。全部决定后自动接着跑；程序重启过也可以。返回还有几个要决定。"""
         if (active := self._active.get(session_id)) and active.state == RUNNING:
-            raise Conflict("现在没有等待确认的写入")
+            raise Conflict(t("现在没有等待确认的写入"))
         sessions = default_sessions()
         turn = next(iter(sessions.load(session_id)[-1:]), None)
         if turn and sessions.is_running(turn.id):  # 在别的进程里，例如 Streamlit 页面
-            raise Conflict("正在回答")
+            raise Conflict(t("正在回答"))
         waiting = self._waiting(session_id, turn)
         request = next((one for one in waiting if (one.step, one.number) == (step, number)), None)
         if request is None:
-            raise Conflict("没有这个等待确认的写入")
+            raise Conflict(t("没有这个等待确认的写入"))
         permission.choose(sessions, session_id, turn.id, request, choice)
         if left := self._waiting(session_id, turn):
             return {"run_id": active.control.id if active else None, "waiting": len(left)}
         return {"run_id": self._go_on(session_id, None), "waiting": 0}
+
+    def mode(self, session_id: str) -> str:
+        return default_sessions().permission(session_id)[0]
+
+    def set_mode(self, session_id: str, mode: str) -> bool:
+        """换这个会话的授权模式。正在等确认时换成 Auto，就等于同意，直接接着跑，这时返回 True。"""
+        sessions = default_sessions()
+        sessions.set_mode(session_id, mode)
+        active = self._active.get(session_id)
+        if active is None or active.state != APPROVAL or self._waiting(session_id, sessions.load(session_id)[-1]):
+            return False
+        self._go_on(session_id, None)
+        return True
 
     async def events(self, session_id: str) -> AsyncGenerator[Event, None]:
         """先给出现在的样子（snapshot），再接着给之后的事件，直到这个会话停下来。
@@ -175,7 +189,7 @@ class Runs:
         active, queued = self._active.get(session_id), []
         if active:
             if active.state == RUNNING:
-                raise Conflict("这个会话正在回答，可以插话或者排队")
+                raise Conflict(t("这个会话正在回答，可以插话或者排队"))
             active.control.end("abandoned")
             queued = [*active.control.steers, *active.control.queued]
             active.attended, active.thinking, active.state = attended, thinking, RUNNING

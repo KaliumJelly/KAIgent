@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 load_dotenv(PROJECT_ROOT / ".env")
 
@@ -50,5 +52,24 @@ def require_key(name: str) -> str:
     """读取必需的 API key，缺少时说明要填哪一项。"""
     key = os.getenv(name, "").strip()
     if not key:
-        raise RuntimeError(f"没有配置 {name}，请设置系统环境变量，或写在 KAIgent/.env 里")
+        from agent.i18n import t  # 它要用到这个模块
+
+        raise RuntimeError(t("没有配置 {name}，请设置系统环境变量，或写在 KAIgent/.env 里", name=name))
     return key
+
+
+def refresh(name: str) -> str:
+    """这个环境变量现在的值。程序启动以后才设置的也能找到：Windows 的用户环境变量和 .env。没有时返回空字符串。"""
+    if not os.getenv(name, "").strip() and (value := _registry(name) or dotenv_values(PROJECT_ROOT / ".env").get(name) or ""):
+        os.environ[name] = value
+    return os.getenv(name, "").strip()
+
+
+def _registry(name: str) -> str:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            return str(winreg.QueryValueEx(key, name)[0])
+    except (ImportError, OSError):  # 不是 Windows，或者没有设置
+        return ""

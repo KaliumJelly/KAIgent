@@ -16,13 +16,21 @@ from typing import Any, BinaryIO
 
 from agent.harness.mcp import KAISTUDY
 from agent.harness.toolbox import Toolbox
+from agent.i18n import later, t
 
 PART_BYTES = 512_000  # 换成 base64 以后不到 700 KB
 POLL_S = 1
 SECONDS_PER_PAGE = 3  # 解析 PDF 大约要这么久，只用来给用户一个预期
 CONFIRM = "--yes"
-STATES = {"queued": "排队中", "converting": "解析中", "embedding": "向量化", "saving": "正在写入索引", "done": "已入库", "failed": "没有入库"}
-USAGE = "/kb 列出，/kb add 文件路径，/kb remove 名称"
+STATES = {
+    "queued": later("排队中"),
+    "converting": later("解析中"),
+    "embedding": later("向量化"),
+    "saving": later("正在写入索引"),
+    "done": later("已入库"),
+    "failed": later("没有入库"),
+}
+USAGE = later("/kb 列出，/kb add 文件路径，/kb remove 名称")
 
 
 class KnowledgeError(RuntimeError):
@@ -49,7 +57,7 @@ async def upload(toolbox: Toolbox, name: str, file: BinaryIO) -> dict[str, Any]:
             break
     job = await _call(toolbox, "admin_add", upload=id, name=name, sha256=digest.hexdigest())
     if job["state"] == "failed":
-        raise KnowledgeError(f"{job['name']} 没有添加：{job['error']}")
+        raise KnowledgeError(t("{name} 没有添加：{error}", name=job["name"], error=job["error"]))
     return job
 
 
@@ -64,16 +72,16 @@ async def job(toolbox: Toolbox, id: str) -> dict[str, Any] | None:
 async def _call(toolbox: Toolbox, tool: str, repeatable: bool = True, **arguments: Any) -> Any:
     server = next((one for one in toolbox.servers if one.name == KAISTUDY), None)
     if server is None:
-        raise Unavailable("知识库没有启用。检查 mcp.json 里的 kaistudy，以及 KAIStudy 的位置。")
+        raise Unavailable(t("知识库没有启用。检查 mcp.json 里的 kaistudy，以及 KAIStudy 的位置。"))
     try:
         text = await server.connection.call(tool, arguments, repeatable)
     except RuntimeError as exc:
         reason = re.sub(rf"^Error executing tool {tool}: ", "", str(exc))
         if "Unknown tool" in reason:
-            raise Unavailable("KAIStudy 的版本太旧，不能添加和删除资料，请先更新它。") from exc
+            raise Unavailable(t("KAIStudy 的版本太旧，不能添加和删除资料，请先更新它。")) from exc
         raise KnowledgeError(reason) from exc
     except Exception as exc:
-        raise Unavailable(f"知识库没有连上：{type(exc).__name__}: {exc}") from exc
+        raise Unavailable(t("知识库没有连上：{error}", error=f"{type(exc).__name__}: {t(str(exc))}")) from exc
     return json.loads(text)
 
 
@@ -89,13 +97,13 @@ async def command(rest: str, toolbox: Toolbox, local: bool = True) -> tuple[str,
             return describe(await overview(toolbox)), None
         if action == "add" and value:
             if not local:
-                return "这里不能填文件路径，请用上传接口 POST /knowledge。", None
+                return t("这里不能填文件路径，请用上传接口 POST /knowledge。"), None
             return await _add(toolbox, _path(value))
         if action == "remove" and value:
             return await _remove(toolbox, value), None
     except KnowledgeError as exc:
         return str(exc), None
-    return f"用法：{USAGE}", None
+    return t("用法：{usage}", usage=t(USAGE)), None
 
 
 async def _add(toolbox: Toolbox, path: Path) -> tuple[str, str | None]:
@@ -103,10 +111,10 @@ async def _add(toolbox: Toolbox, path: Path) -> tuple[str, str | None]:
         with path.open("rb") as file:
             started = await upload(toolbox, path.name, file)
     except FileNotFoundError:
-        return f"没有找到文件 {path}。KAIgent 在 Docker 里运行时看不到你电脑上的路径，要用上传接口。", None
+        return t("没有找到文件 {path}。KAIgent 在 Docker 里运行时看不到你电脑上的路径，要用上传接口。", path=path), None
     except OSError as exc:
-        return f"打不开 {path}：{exc.strerror or exc}", None
-    return f"开始处理 {started['name']}，可以接着聊。输入 /kb 看进度。", started["id"]
+        return t("打不开 {path}：{error}", path=path, error=exc.strerror or exc), None
+    return t("开始处理 {name}，可以接着聊。输入 /kb 看进度。", name=started["name"]), started["id"]
 
 
 async def _remove(toolbox: Toolbox, value: str) -> str:
@@ -114,11 +122,12 @@ async def _remove(toolbox: Toolbox, value: str) -> str:
     name = _unquote(value.removesuffix(CONFIRM).strip())
     if sure:
         gone = await remove(toolbox, name)
-        return f"已从知识库删除 {gone['removed']}，共 {gone['chunks']} 个片段。你电脑上原来的文件不受影响。"
+        return t("已从知识库删除 {name}，共 {chunks} 个片段。你电脑上原来的文件不受影响。", name=gone["removed"], chunks=gone["chunks"])
     found = next((one for one in (await overview(toolbox))["uploads"] if one["name"] == name), None)
     if found is None:
-        return f"没有找到自己上传的资料：{name}。只能删除 /kb 里列出的，原来的资料不能在这里删除。"
-    return f"要从知识库删除 {name}（{found['chunks']} 个片段）吗？确认就输入：/kb remove {name} {CONFIRM}"
+        return t("没有找到自己上传的资料：{name}。只能删除 /kb 里列出的，原来的资料不能在这里删除。", name=name)
+    command = f"/kb remove {name} {CONFIRM}"
+    return t("要从知识库删除 {name}（{chunks} 个片段）吗？确认就输入：{command}", name=name, chunks=found["chunks"], command=command)
 
 
 def _unquote(text: str) -> str:
@@ -132,29 +141,29 @@ def _path(text: str) -> Path:
 
 
 def describe(found: dict[str, Any]) -> str:
-    lines = [f"知识库共 {found['documents']} 份资料，{found['chunks']} 个片段。"]
+    lines = [t("知识库共 {documents} 份资料，{chunks} 个片段。", documents=found["documents"], chunks=found["chunks"])]
     if found["uploads"]:
-        lines.append("自己上传的：")
-        lines += [f"  {one['name']}（{one['chunks']} 个片段）" for one in found["uploads"]]
+        lines.append(t("自己上传的："))
+        lines += ["  " + t("{name}（{chunks} 个片段）", name=one["name"], chunks=one["chunks"]) for one in found["uploads"]]
     else:
-        lines.append(f"还没有自己上传的资料。{USAGE}")
+        lines.append(t("还没有自己上传的资料。{usage}", usage=t(USAGE)))
     if jobs := [one for one in found["jobs"] if one["state"] != "done"]:
-        lines.append("处理情况：")
+        lines.append(t("处理情况："))
         lines += [f"  {progress(one)}" for one in jobs]
     return "\n".join(lines)
 
 
 def progress(job: dict[str, Any]) -> str:
     """一份资料处理到哪里。"""
-    text = f"{job['name']}：{STATES[job['state']]}"
+    text = job["name"] + t("：") + t(STATES[job["state"]])
     if job["state"] == "converting" and job["pages"]:
         minutes = max(round(job["pages"] * SECONDS_PER_PAGE / 60), 1)
-        return f"{text}，{job['pages']} 页，大约要 {minutes} 分钟"
+        return text + t("，{pages} 页，大约要 {minutes} 分钟", pages=job["pages"], minutes=minutes)
     if job["state"] == "embedding":
         return f"{text} {job['done']}/{job['total']}"
     if job["state"] == "done":
-        return f"{text}，{job['total']} 个片段，现在就能搜到"
-    return f"{text}，{job['error']}" if job["error"] else text
+        return text + t("，{chunks} 个片段，现在就能搜到", chunks=job["total"])
+    return text + t("，{error}", error=job["error"]) if job["error"] else text
 
 
 async def follow(toolbox: Toolbox, id: str, show: Callable[[str], None]) -> None:
@@ -164,10 +173,10 @@ async def follow(toolbox: Toolbox, id: str, show: Callable[[str], None]) -> None
         try:
             now = await job(toolbox, id)
         except KnowledgeError as exc:
-            show(f"看不到进度了：{exc}")
+            show(t("看不到进度了：{error}", error=exc))
             return
         if now is None:
-            show("看不到进度了，知识库可能重启过。输入 /kb 看结果。")
+            show(t("看不到进度了，知识库可能重启过。输入 /kb 看结果。"))
             return
         if (now["state"], now["pages"]) != seen:
             seen = now["state"], now["pages"]

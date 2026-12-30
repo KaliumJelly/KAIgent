@@ -38,12 +38,14 @@ class Permission:
         """返回 auto、always、once、deny、ask 或 unattended。"""
         if choice := self._sessions.choice(self._turn_id, step, number):
             return choice
+        if not self._attended:  # 没有人看着，会话是 Auto 也不写
+            return UNATTENDED
         mode, always = self._sessions.permission(self._session_id)
         if mode == AUTO and not name.startswith(MCP_PREFIX):  # Auto 只管写文件，外部工具仍然要问
             return AUTO
         if name in always:
             return ALWAYS
-        return ASK if self._attended else UNATTENDED
+        return ASK
 
 
 def requests(sessions: Sessions, session_id: str, turn_id: int) -> list[Request]:

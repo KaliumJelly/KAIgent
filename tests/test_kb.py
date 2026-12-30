@@ -188,7 +188,7 @@ def test_the_prompt_mentions_uploads_only_when_there_are_some(kaistudy):
 
 
 def test_the_command_is_listed():
-    assert "kb" in listed(Toolbox()) and asyncio.run(interpret('/kb add "D:/a b.pdf"', Toolbox())) == Notice("", "kb", 'add "D:/a b.pdf"')
+    assert "kb" in listed() and asyncio.run(interpret('/kb add "D:/a b.pdf"', Toolbox())) == Notice("", "kb", 'add "D:/a b.pdf"')
 
 
 @pytest.fixture

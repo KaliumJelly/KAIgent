@@ -1,4 +1,5 @@
 # KAIgent 用哪个模型。改完要重启。也可以用环境变量 KAIGENT_MODEL 选下面的一个。
+# 自己接入的模型在 data/models.toml，写法一样，在命令行里用 /model add 添加。
 #
 # protocol          接口：openai（Chat Completions，各家兼容的都算）或 anthropic（Messages）
 # base_url          接口地址
@@ -7,6 +8,7 @@
 # window            上下文窗口有多少 token，压缩的阈值按它计算
 # default_thinking  思考等级：default、off、low、medium、high、max。不写就是 default，不发送任何思考参数
 # vision            能不能看图，不写就是 false
+# max_output        一次回复最多多少 token，包括思考，不写就是 32768
 # thinking          每个等级要在请求里加什么参数，照各家文档写。没写的等级就是不支持，会换成最接近的
 #
 # 只用于 openai 接口，需要时才写：

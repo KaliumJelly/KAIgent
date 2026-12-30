@@ -103,6 +103,16 @@ class Past:
     answer: str
 
 
+@dataclass
+class Recent:
+    """最近的一个会话。state 是最后一个问题的情况：done 答完，stopped 没答完，running 正在回答。"""
+
+    id: str
+    title: str
+    at: datetime  # 最后一次提问的时间，按本机时区
+    state: str
+
+
 def last_run(turns: list[Turn]) -> Run:
     """接着聊时用的上下文：最后一个答完的问题。没答完的不进上下文，它的工具调用可能缺结果。"""
     return next((turn.run for turn in reversed(turns) if turn.run), Run())
@@ -131,6 +141,37 @@ class Sessions:
             limit,
         )
         return [(row["id"], row["title"]) for row in rows]
+
+    def latest(self, limit: int) -> list[Recent]:
+        """最近聊过的会话，带上时间和有没有答完。"""
+        rows = self._query(
+            "SELECT turns.id, session_id, title, turns.created_at, answer IS NOT NULL AS done FROM turns JOIN sessions ON sessions.id = session_id"
+            " WHERE turns.id IN (SELECT max(id) FROM turns GROUP BY session_id) AND deleted_at IS NULL ORDER BY turns.id DESC LIMIT ?",
+            limit,
+        )
+        return [
+            Recent(
+                row["session_id"],
+                row["title"],
+                datetime.fromisoformat(row["created_at"]).astimezone(),
+                "done" if row["done"] else "running" if self.is_running(row["id"]) else "stopped",
+            )
+            for row in rows
+        ]
+
+    def usage(self, session_id: str) -> dict[str, int] | None:
+        """最近一次请求模型的 token 用量。还没请求过，或者刚压缩完、旧的不准了，返回 None。"""
+        (turn_id,) = self._query("SELECT max(id) FROM turns WHERE session_id = ?", session_id)[0]
+        while turn_id:
+            (turn,) = self._query("SELECT parent_id, stop_reason, steps FROM turns WHERE id = ?", turn_id)
+            if turn["stop_reason"] == "compact":
+                return None
+            unsaved = "SELECT content FROM progress_steps WHERE turn_id = ? ORDER BY step DESC LIMIT 1"
+            steps = json.loads(turn["steps"] or "[]") or [json.loads(row["content"]) for row in self._query(unsaved, turn_id)]
+            if steps:
+                return steps[-1]["usage"]
+            turn_id = turn["parent_id"]
+        return None
 
     def delete(self, session_id: str) -> None:
         """移到回收站：不再出现在列表和搜索里，也不能接着聊，可以恢复。"""

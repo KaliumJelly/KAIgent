@@ -23,6 +23,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from agent import settings
+from agent.i18n import later, listing, t
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def load_config(path: Path) -> Config:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         servers, disabled = data.get("mcpServers", {}), data.get("disabledTools", [])
         if not isinstance(servers, dict) or not isinstance(disabled, list):
-            raise ValueError("mcpServers 要写成对象，disabledTools 要写成列表")
+            raise ValueError(t("mcpServers 要写成对象，disabledTools 要写成列表"))
     except FileNotFoundError:
         servers, disabled = {KAISTUDY: {}}, []
     except (ValueError, AttributeError) as exc:
@@ -110,21 +111,21 @@ def load_config(path: Path) -> Config:
 
 def _server(name: str, values: Any) -> ServerConfig:
     if not SERVER_NAME.fullmatch(name):
-        raise ValueError("名称只能用英文字母、数字、- 和 _，最多 30 个字符，不能有连续两个 _")
+        raise ValueError(t("名称只能用英文字母、数字、- 和 _，最多 30 个字符，不能有连续两个 _"))
     if not isinstance(values, dict):
-        raise ValueError("要写成对象")
+        raise ValueError(t("要写成对象"))
     if unknown := [key for key in values if key not in FIELDS]:
-        raise ValueError(f"有不认识的项：{'、'.join(unknown)}")
+        raise ValueError(t("有不认识的项：{keys}", keys=listing(unknown)))
     for key, value in values.items():
         if not isinstance(value, FIELDS[key]) or isinstance(value, bool) != (FIELDS[key] is bool):
-            raise ValueError(f"{key} 的类型不对")
+            raise ValueError(t("{key} 的类型不对", key=key))
     enabled = values.get("enabled", True)
     if not enabled:
         return ServerConfig(name, enabled=False, description=values.get("description", ""))
     if values.get("type", "stdio") not in ("stdio", "http", "streamable-http"):
-        raise ValueError(f"不支持 {values['type']}，可以用 stdio 或 http")
+        raise ValueError(t("不支持 {type}，可以用 stdio 或 http", type=values["type"]))
     if values.get("timeout", 1) <= 0:
-        raise ValueError("timeout 要大于 0")
+        raise ValueError(t("timeout 要大于 0"))
     command, url = values.get("command", ""), values.get("url", "")
     common = {
         "timeout": values.get("timeout"),
@@ -134,7 +135,7 @@ def _server(name: str, values: Any) -> ServerConfig:
     if name == KAISTUDY and not command and not url:
         return ServerConfig(name, **common, **_kaistudy())
     if bool(command) == bool(url):
-        raise ValueError("command 和 url 要写一个，而且只能写一个")
+        raise ValueError(t("command 和 url 要写一个，而且只能写一个"))
     return ServerConfig(
         name,
         command=_expand(command),
@@ -151,7 +152,7 @@ def _kaistudy() -> dict[str, Any]:
     if settings.KAISTUDY_URL:
         return {"url": settings.KAISTUDY_URL}
     if not settings.KAISTUDY_DIR.is_dir():
-        raise ValueError(f"没有找到 KAIStudy（{settings.KAISTUDY_DIR}），知识库工具不可用")
+        raise ValueError(t("没有找到 KAIStudy（{folder}），知识库工具不可用", folder=settings.KAISTUDY_DIR))
     args = ("run", "--directory", str(settings.KAISTUDY_DIR), "kaistudy", "serve")
     return {"command": "uv", "args": args, "env": (("Qwen_API", os.getenv("Qwen_API", "")),)}
 
@@ -162,7 +163,7 @@ def _expand(text: str) -> str:
     def value(found: re.Match[str]) -> str:
         value = os.getenv(found[1]) or found[2]
         if value is None:
-            raise ValueError(f"没有设置环境变量 {found[1]}")
+            raise ValueError(t("没有设置环境变量 {name}", name=found[1]))
         return value
 
     return VARIABLE.sub(value, text)
@@ -264,7 +265,7 @@ class Server:
         self.config = config or ServerConfig(name)
         self.tools: dict[str, Any] = {}  # 模型看到的名称，对应服务器的工具
         self.instructions = ""
-        self.error = "还没有连接"  # 不可用的原因，空的就是正常
+        self.error = later("还没有连接")  # 不可用的原因，空的就是正常
         self._known: dict[str, Any] = {}  # 见过的工具，暂时连不上时，正在进行的运行还要用
         self._listing: asyncio.Task[tuple[list[Any], str]] | None = None
         self._late = False
@@ -277,7 +278,7 @@ class Server:
         done, _ = await asyncio.wait({listing}, timeout=wait)
         self._late = not done
         if not done:
-            self.tools, self.instructions, self.error = {}, "", "还在连接"
+            self.tools, self.instructions, self.error = {}, "", later("还在连接")
             return
         if self._listing is listing:
             self._listing = None
