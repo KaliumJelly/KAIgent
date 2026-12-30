@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from evaluation.run import RUNS, load_jsonl
+from evaluation.v1 import tools
 from evaluation.v1.grade import Item, grade, load
 from evaluation.v1.make_readme import GROUPS
 
@@ -85,6 +86,23 @@ def _scenes(items: dict[str, Item], graded: dict[Key, dict[str, Any]]) -> list[s
     return lines
 
 
+def _tools(items: dict[str, Item], records: list[Record]) -> list[str]:
+    """工具用得对不对，走了多少步。"""
+    chosen = [right for row in records for right in tools.chosen(row)]
+    found = [right for row in records for right in tools.found(items[row["id"]], row)]
+    model, service, count = tools.failed(row for row in records if row["id"] not in tools.RULES["apart"])
+    apart = [(id, *tools.failed(row for row in records if row["id"] == id)) for id in tools.RULES["apart"]]
+    lines = ["### 工具和步数", "", *(f"- {one}" for one in tools.DEFINITIONS), "", "| 指标 | 结果 |", "|---|---:|"]
+    lines += [f"| 工具选择 | {rate(sum(chosen), len(chosen))} |", f"| 出处命中 | {rate(sum(found), len(found))} |"]
+    lines += [f"| 模型造成的失败 | {f'{model}/{count}（{model / count:.1%}）' if count else '—'} |", f"| 接口造成的失败 | {service}/{count} |"]
+    lines += [f"| {id}（{tools.RULES['apart'][id]}）失败的调用 | {bad + broken}/{all} |" for id, bad, broken, all in apart if all]
+    lines += ["", "| 组别 | 步数（中位 / P90 / 最多） | 调用次数（中位 / P90 / 最多） |", "|---|---:|---:|"]
+    for group, (title, _) in GROUPS.items():
+        if rows := [row for row in records if row["group"] == group]:
+            lines.append(f"| {title} | {tools.spread([len(row['steps']) for row in rows])} | {tools.spread([len(row['calls']) for row in rows])} |")
+    return [*lines, ""]
+
+
 def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str], dict[Key, dict[str, Any]]]:
     records = {key: row for key, row in latest(folder).items() if key[0] in items}
     graded, manual = {key: judge(items[key[0]], row) for key, row in records.items()}, verdicts(folder)
@@ -112,6 +130,8 @@ def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str]
             lines.append(f"| {title} | {rate(statuses.count('pass'), len(counted))} | {points} | {statuses.count('format')} | {numbers} |")
     lines += ["", "工具调用、token、费用和用时都是平均每遍的；token 是输入加输出，包括写摘要和整理记忆。", "", *_scenes(items, graded)]
 
+    if mode == "full" and records:  # 规则是按完整版的工具写的
+        lines += _tools(items, [*records.values()])
     broken = {(row["id"], row["repeat"]) for row in load_jsonl(folder / "unfinished.jsonl")} - records.keys()
     lines += [
         f"- 跑了 {len(records)} 遍，累计 ${spent(folder):.3f}，包括没跑完和重跑的",

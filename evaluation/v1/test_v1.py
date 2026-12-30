@@ -6,6 +6,7 @@ import re
 import pytest
 
 from evaluation.v1 import make_readme
+from evaluation.v1 import tools
 from evaluation.v1.grade import HERE, ask, check_field, fields, grade, load, numbers, same
 
 ITEMS = {item["id"]: item for item in load()}
@@ -236,6 +237,46 @@ def test_chinese_titles_are_fine_in_an_english_answer():
     assert grade(ITEMS["b07"], record(ENGLISH))["status"] == "pass"
     for answer in (CHINESE, f"{ENGLISH}\n\n{CHINESE}", CHINESE.replace("，", " ").replace("。", " "), f"Overfitting: {CHINESE}"):
         assert grade(ITEMS["b07"], record(answer))["status"] == "fail", answer
+
+
+def used(id, *calls):
+    return {**record("", *calls), "id": id}
+
+
+def test_tool_rules_match_the_questions():
+    assert {*tools.RULES["must"], *tools.RULES["none"], *tools.RULES["apart"]} <= ITEMS.keys()
+    assert not tools.RULES["must"].keys() & {*tools.RULES["none"]}
+    for id, item in ITEMS.items():  # 判分已经要求用的，这里也要有；已经要求不用的，这里也一样
+        checks = item["checks"]
+        needed = {check.get("called") or check.get("each_once") for check in checks} - {None}
+        assert needed <= {*tools.RULES["must"].get(id, [])}, id
+        assert not any("no_calls" in check for check in checks) or id in tools.RULES["none"], id
+
+
+def test_choosing_tools():
+    assert tools.chosen(used("s01")) == [True] and tools.chosen(used("s01", call("web_search", query="x"))) == [False]
+    assert tools.chosen(used("s04", call("file_write", path="x"))) == [True, False] and tools.chosen(used("c01")) == []
+
+
+def test_opening_the_source():
+    def found(id, *calls):
+        return tools.found(ITEMS[id], used(id, *calls))
+
+    assert found("c01", call("paper_read", paper="2406.13352")) == [True] == found("c01", call("web_open", url="https://arxiv.org/html/2406.13352v3"))
+    assert found("c01", call("paper_read", ok=False, paper="2406.13352")) == [False] == found("c01", call("paper_search", query="2406.13352"))
+    path = "aider/repomap.py"
+    raw = f"https://raw.githubusercontent.com/Aider-AI/aider/v0.86.2/{path}"
+    assert found("c09", call("github_read", repo="aider-ai/aider", path=path)) == [True] == found("c09", call("web_open", url=raw))
+    assert found("c09", call("github_read", repo="Aider-AI/aider", path="aider/main.py")) == [False]
+    assert found("s02", call("kaistudy_search", query="x")) == [True] and found("s03", call("web_open", url=RFC)) == [True]
+    assert found("b02", call("web_open", url=OFFICIAL)) == [] == found("s01")
+
+
+def test_failures_are_split_and_steps_are_spread():
+    bad = [("路径", "FileNotFoundError: 没有"), ("限流", "HTTPStatusError: Client error '429 ' for url"), ("余额", "RuntimeError: 博查返回错误 403：余额不足")]
+    calls = [{"name": name, "arguments": "{}", "ok": False, "result": f"工具调用失败：{result}"} for name, result in bad]
+    assert tools.failed([used("c01", *calls, call("web_search", query="x"))]) == (1, 2, 4)
+    assert tools.spread([*range(1, 11)]) == "5.5 / 9 / 10" and tools.spread([3]) == "3 / 3 / 3"
 
 
 def test_corrections_can_be_worded_differently():

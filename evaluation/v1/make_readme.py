@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from evaluation.v1.grade import HERE, load
+from evaluation.v1.tools import DEFINITIONS
 
 Item = dict[str, Any]
 GROUPS = {
@@ -25,6 +26,8 @@ INTRO = """\
 - **判分**：{program} 道由程序判，只有 {manual} 道（{manual_ids}）由人看。每题有几个要点，全对才算过，另外记下对了几个。
 - **复杂题**：要求模型最后用 JSON 列出答案，程序只比对 JSON。JSON 缺失或写坏了，单独记成“格式错误”。
 - **小场景**：用固定的假数据，软件、网页和记录都是虚构的，网址打不开。评测时由程序直接返回这些内容，点“查看素材”能看到。每题跑 3 遍，看稳不稳定。
+- **工具和步数**：除了答得对不对，还统计下面几项，规则在 [tools.json](tools.json) 里。
+{tools}
 - **答案**：论文写明版本，源码固定到版本号，逐题核对过原文。知识库里的书只写书名和章节。
 
 题目有改动就升级题集版本。不同版本的分数不能直接比。
@@ -113,7 +116,7 @@ def source(item: Item) -> str:
 
 def readme(items: list[Item]) -> str:
     manual = [item["id"] for item in items if any("manual" in check for check in item["checks"])]
-    text = INTRO.format(total=len(items), program=len(items) - len(manual), manual=len(manual), manual_ids="、".join(manual))
+    text = INTRO.format(total=len(items), program=len(items) - len(manual), manual=len(manual), manual_ids="、".join(manual), tools="\n".join(f"  - {one}" for one in DEFINITIONS))
     groups = {name: [item for item in items if item["group"] == name] for name in GROUPS}
     for name, (title, about) in GROUPS.items():
         text += f"| [{title}](#{title}) | {len(groups[name])} | {about} | {groups[name][0]['repeat']} |\n"
