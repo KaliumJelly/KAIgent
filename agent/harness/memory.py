@@ -456,7 +456,7 @@ def show(memory: Memory, name: str) -> str:
         return t("还没有长期记忆。")
     if not name:
         lines = [f"  {file}  {_about(file, memory.read(file)[0])}" for file in files]
-        return "\n".join([t("长期记忆："), *lines, t("用 /memory 名称 看内容。这里只能看，修改和删除在网页里。")])
+        return "\n".join([t("长期记忆："), *lines, t("用 /memory 名称 看内容。要修改或删除，直接在对话里说。")])
     wanted = name.lower().removesuffix(".md")
     found = [file for file in files if wanted in (file.lower().removesuffix(".md"), Path(file).stem.lower())]
     if len(found) != 1:

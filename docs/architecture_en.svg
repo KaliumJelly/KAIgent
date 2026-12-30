@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 740" width="1400" height="740" font-family="Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Zen Hei', Arial, sans-serif" text-anchor="middle">
+<title>KAIgent architecture</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#1F2937"/></marker></defs>
+<rect width="1400" height="740" fill="#FFFFFF"/>
+<rect x="270" y="20" width="780" height="112" rx="8" fill="#DBEAFE" fill-opacity="0.35" stroke="#3B82F6" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="660" y="47" font-size="17.5" font-weight="700" fill="#1D4ED8">Entry Points</text>
+<rect x="270" y="178" width="780" height="232" rx="8" fill="#EDE9FE" fill-opacity="0.35" stroke="#7C3AED" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="660" y="205" font-size="17.5" font-weight="700" fill="#5B21B6">Agent Harness | Capability Orchestration</text>
+<rect x="270" y="456" width="780" height="112" rx="8" fill="#DCFCE7" fill-opacity="0.35" stroke="#16A34A" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="660" y="483" font-size="17.5" font-weight="700" fill="#166534">Runtime Core | Loop and Control</text>
+<rect x="270" y="614" width="780" height="112" rx="8" fill="#FFEDD5" fill-opacity="0.35" stroke="#EA580C" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="660" y="641" font-size="17.5" font-weight="700" fill="#9A3412">LLM API | Model Access and Adapters</text>
+<rect x="20" y="178" width="190" height="232" rx="8" fill="#F1F5F9" fill-opacity="0.35" stroke="#64748B" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="115" y="205" font-size="17.5" font-weight="700" fill="#334155">Local Storage</text>
+<rect x="1130" y="178" width="250" height="232" rx="8" fill="#CCFBF1" fill-opacity="0.35" stroke="#0D9488" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="1255" y="205" font-size="17.5" font-weight="700" fill="#115E59">External Resources</text>
+<rect x="1130" y="456" width="250" height="112" rx="8" fill="#FCE7F3" fill-opacity="0.35" stroke="#DB2777" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="1255" y="483" font-size="17.5" font-weight="700" fill="#9D174D">Observability (optional)</text>
+<rect x="1130" y="614" width="250" height="112" rx="8" fill="#FFEDD5" fill-opacity="0.35" stroke="#EA580C" stroke-opacity="0.6" stroke-dasharray="6 4"/>
+<text x="1255" y="641" font-size="17.5" font-weight="700" fill="#9A3412">Model Services</text>
+<rect x="294" y="60" width="358" height="58" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.6"/>
+<text x="473" y="84" font-size="16.5" font-weight="700" fill="#030712">Command Line</text><text x="473" y="106" font-size="13.5" font-weight="700" fill="#1F2937">Interactive terminal chat</text>
+<rect x="668" y="60" width="358" height="58" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.6"/>
+<text x="847" y="84" font-size="16.5" font-weight="700" fill="#030712">HTTP Service</text><text x="847" y="106" font-size="13.5" font-weight="700" fill="#1F2937">Integration with programs</text>
+<rect x="294" y="218" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="379.5" y="246" font-size="16.5" font-weight="700" fill="#030712">Sessions</text><text x="379.5" y="268" font-size="13.5" font-weight="700" fill="#1F2937">Resumable runs</text>
+<rect x="481" y="218" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="566.5" y="246" font-size="16.5" font-weight="700" fill="#030712">Compaction</text><text x="566.5" y="268" font-size="13.5" font-weight="700" fill="#1F2937">Fold and summarize</text>
+<rect x="668" y="218" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="753.5" y="246" font-size="16.5" font-weight="700" fill="#030712">Long-term Memory</text><text x="753.5" y="268" font-size="13.5" font-weight="700" fill="#1F2937">Kept across sessions</text>
+<rect x="855" y="218" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="940.5" y="246" font-size="16.5" font-weight="700" fill="#030712">Built-in Tools</text><text x="940.5" y="268" font-size="13.5" font-weight="700" fill="#1F2937">Search, read, write</text>
+<rect x="294" y="314" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="379.5" y="342" font-size="16.5" font-weight="700" fill="#030712">History Search</text><text x="379.5" y="364" font-size="13.5" font-weight="700" fill="#1F2937">Recall past content</text>
+<rect x="481" y="314" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="566.5" y="342" font-size="16.5" font-weight="700" fill="#030712">Permissions</text><text x="566.5" y="364" font-size="13.5" font-weight="700" fill="#1F2937">Confirm risky actions</text>
+<rect x="668" y="314" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="753.5" y="342" font-size="16.5" font-weight="700" fill="#030712">Skills</text><text x="753.5" y="364" font-size="13.5" font-weight="700" fill="#1F2937">Workflows on demand</text>
+<rect x="855" y="314" width="171" height="66" rx="5" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="940.5" y="342" font-size="16.5" font-weight="700" fill="#030712">Tool Protocol</text><text x="940.5" y="364" font-size="13.5" font-weight="700" fill="#1F2937">Unified tool access</text>
+<rect x="294" y="496" width="233" height="58" rx="5" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
+<text x="410.5" y="520" font-size="16.5" font-weight="700" fill="#030712">Agent Loop</text><text x="410.5" y="542" font-size="13.5" font-weight="700" fill="#1F2937">Reason, act, observe</text>
+<rect x="543.5" y="496" width="233" height="58" rx="5" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
+<text x="660" y="520" font-size="16.5" font-weight="700" fill="#030712">Tool Scheduling</text><text x="660" y="542" font-size="13.5" font-weight="700" fill="#1F2937">Concurrency and timeouts</text>
+<rect x="793" y="496" width="233" height="58" rx="5" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
+<text x="909.5" y="520" font-size="16.5" font-weight="700" fill="#030712">Events and Control</text><text x="909.5" y="542" font-size="13.5" font-weight="700" fill="#1F2937">Steer, queue, stop</text>
+<rect x="294" y="654" width="233" height="58" rx="5" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="410.5" y="678" font-size="16.5" font-weight="700" fill="#030712">Model Management</text><text x="410.5" y="700" font-size="13.5" font-weight="700" fill="#1F2937">Models and thinking levels</text>
+<rect x="543.5" y="654" width="233" height="58" rx="5" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="660" y="678" font-size="16.5" font-weight="700" fill="#030712">Provider Adapters</text><text x="660" y="700" font-size="13.5" font-weight="700" fill="#1F2937">One interface for all providers</text>
+<rect x="793" y="654" width="233" height="58" rx="5" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="909.5" y="678" font-size="16.5" font-weight="700" fill="#030712">Streaming</text><text x="909.5" y="700" font-size="13.5" font-weight="700" fill="#1F2937">Incremental output, retries</text>
+<rect x="34" y="218" width="162" height="54" rx="5" fill="#F1F5F9" stroke="#64748B" stroke-width="1.6"/>
+<text x="115" y="240" font-size="16.5" font-weight="700" fill="#030712">Session Store</text><text x="115" y="262" font-size="13.5" font-weight="700" fill="#1F2937">Chats and progress</text>
+<rect x="34" y="280" width="162" height="54" rx="5" fill="#F1F5F9" stroke="#64748B" stroke-width="1.6"/>
+<text x="115" y="302" font-size="16.5" font-weight="700" fill="#030712">Memory Files</text><text x="115" y="324" font-size="13.5" font-weight="700" fill="#1F2937">Facts, preferences</text>
+<rect x="34" y="342" width="162" height="54" rx="5" fill="#F1F5F9" stroke="#64748B" stroke-width="1.6"/>
+<text x="115" y="364" font-size="16.5" font-weight="700" fill="#030712">Workspace</text><text x="115" y="386" font-size="13.5" font-weight="700" fill="#1F2937">Files, attachments</text>
+<rect x="1146" y="224" width="218" height="54" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.6"/>
+<text x="1255" y="246" font-size="16.5" font-weight="700" fill="#030712">Public Sources</text><text x="1255" y="268" font-size="13.5" font-weight="700" fill="#1F2937">Web, papers and code</text>
+<rect x="1146" y="286" width="218" height="54" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.6"/>
+<text x="1255" y="308" font-size="16.5" font-weight="700" fill="#030712">Knowledge Base</text><text x="1255" y="330" font-size="13.5" font-weight="700" fill="#1F2937">Private document search</text>
+<rect x="1146" y="348" width="218" height="54" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.6"/>
+<text x="1255" y="370" font-size="16.5" font-weight="700" fill="#030712">Third-party Tools</text><text x="1255" y="392" font-size="13.5" font-weight="700" fill="#1F2937">Added by configuration</text>
+<rect x="1146" y="496" width="218" height="58" rx="5" fill="#FCE7F3" stroke="#DB2777" stroke-width="1.6"/>
+<text x="1255" y="520" font-size="16.5" font-weight="700" fill="#030712">Trace Platform</text><text x="1255" y="542" font-size="13.5" font-weight="700" fill="#1F2937">Call traces and latency</text>
+<rect x="1146" y="654" width="218" height="58" rx="5" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="1255" y="678" font-size="16.5" font-weight="700" fill="#030712">Language Models</text><text x="1255" y="700" font-size="13.5" font-weight="700" fill="#1F2937">Cloud or local</text>
+<path d="M560 132L560 178" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M760 178L760 132" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="550" y="160" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="end">ask · steer · approve</text>
+<text x="770" y="160" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="start">event stream</text>
+<path d="M560 410L560 456" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M760 456L760 410" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="550" y="438" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="end">context · tool specs</text>
+<text x="770" y="438" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="start">tool calls</text>
+<path d="M560 568L560 614" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M760 614L760 568" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="550" y="596" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="end">model request</text>
+<text x="770" y="596" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="start">model output</text>
+<path d="M270 294L210 294" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<text x="240" y="284" font-size="13.5" font-weight="700" fill="#1F2937" text-anchor="middle">r / w</text>
+<path d="M1026 251L1146 251" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1026 347L1090 347L1090 313L1146 313" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1090 347L1090 375L1146 375" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1050 525L1146 525" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<path d="M1050 683L1146 683" fill="none" stroke="#1F2937" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+</svg>

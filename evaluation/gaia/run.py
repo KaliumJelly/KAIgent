@@ -25,10 +25,10 @@ from evaluation.v1 import run as v1
 
 from agent import settings
 from agent.llm import models
+from evaluation.common import RUNS
 from evaluation.gaia import guard, sample
 from evaluation.gaia.report import SETS, judge, report
 from evaluation.gaia.scorer import PROMPT
-from evaluation.run import RUNS
 from evaluation.v1.report import latest, spent
 
 Item = dict[str, Any]

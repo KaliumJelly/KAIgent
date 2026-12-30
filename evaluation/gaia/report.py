@@ -10,9 +10,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from evaluation.common import RUNS, load_jsonl
 from evaluation.gaia.sample import LEVELS, REVISION
 from evaluation.gaia.scorer import final_answer, question_scorer
-from evaluation.run import RUNS, load_jsonl
 from evaluation.v1 import tools
 from evaluation.v1.report import _numbers, latest, rate, spent
 

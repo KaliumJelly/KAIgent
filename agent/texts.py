@@ -57,9 +57,7 @@ ENGLISH = {
     "继续没有答完的问题。": "Continuing the unfinished question.",
     "这里不用退出，/exit 只用于命令行。": "There is nothing to quit here. /exit is for the command line.",
     "这里不能用 /image，图片要在命令行里或者通过 API 上传。": "/image does not work here. Use it in the command line, or upload images through the API.",
-    "这里不能用 /mode。命令行和 /runs 接口可以，网页在左边的“写文件”里换。": (
-        "/mode does not work here. Use it in the command line or through /runs. The web page has it in the sidebar."
-    ),
+    "这里不能用 /mode。命令行和 /runs 接口可以。": "/mode does not work here. Use it in the command line or through /runs.",
     "写文件不再问你。外部 MCP 工具不包括在内，仍然每次都问": "files are written without asking. External MCP tools are not included and still ask every time",
     "写文件前都先问你，以前选的“以后都允许”也作废": "you are asked before every write. Earlier \"always allow\" choices no longer count",
     "现在是 {mode}：{about}。用 /mode auto 或 /mode manual 换。": "The mode is {mode}: {about}. Change it with /mode auto or /mode manual.",
@@ -257,7 +255,7 @@ ENGLISH = {
     # ---- 长期记忆
     "长期记忆：": "Long-term memory:",
     "还没有长期记忆。": "There is no long-term memory yet.",
-    "用 /memory 名称 看内容。这里只能看，修改和删除在网页里。": "Read one with /memory name. Editing and deleting are on the web page.",
+    "用 /memory 名称 看内容。要修改或删除，直接在对话里说。": "Read one with /memory name. To edit or delete, just ask in the conversation.",
     "有几份同名的，写全名称。": "Several files have this name, write it in full.",
     "没有 {name}。": "There is no {name}.",
     "{file}（版本 {version}）": "{file} (version {version})",

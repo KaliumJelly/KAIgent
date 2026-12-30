@@ -136,7 +136,7 @@ class Runs:
             raise Conflict(t("现在没有等待确认的写入"))
         sessions = default_sessions()
         turn = next(iter(sessions.load(session_id)[-1:]), None)
-        if turn and sessions.is_running(turn.id):  # 在别的进程里，例如 Streamlit 页面
+        if turn and sessions.is_running(turn.id):  # 在别的进程里，例如命令行和 API 同时开着
             raise Conflict(t("正在回答"))
         waiting = self._waiting(session_id, turn)
         request = next((one for one in waiting if (one.step, one.number) == (step, number)), None)

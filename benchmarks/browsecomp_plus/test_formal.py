@@ -198,7 +198,7 @@ def test_used_up_quota_waits_and_keeps_the_session(start, monkeypatch, capsys):
 
     def limit(number):
         if number == 8:
-            until.append(after(0.8))
+            until.append(after(3))
         if until and after(0) < until[0]:
             raise used_up(until[0])
 
@@ -209,8 +209,8 @@ def test_used_up_quota_waits_and_keeps_the_session(start, monkeypatch, capsys):
     assert shown.count("自动继续") == 1 and "减到" not in shown
     records = [r for strategy in formal.NAMES for r in answers(start.root, strategy)]
     assert any(r["quota_waits"] for r in records)
-    # 等待的时间不算进答题用时
-    assert all(r["elapsed_s"] < 0.6 for r in records)
+    # 等待的 3 秒不算进答题用时。慢的机器上答题本身也要时间，所以留了余量
+    assert all(r["elapsed_s"] < 2.5 for r in records)
 
 
 def test_ctrl_c_works_while_waiting_for_quota(start):
