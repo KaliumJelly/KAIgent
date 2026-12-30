@@ -64,17 +64,23 @@ CUTS = (
     "、长期记忆、以前的对话",
 )
 TOOL_CUT, PDF_CUT = "，以及知识库没有的内容", "，用 paper_read 读"
-# 这些接口临时出错时记下来，在汇总里列出。成绩照算：只重跑答错的，分数会偏高。网页打不开很常见，不记。
+# 这些接口出错时记下来，在汇总里列出。成绩照算：只重跑答错的，分数会偏高。网页打不开很常见，不记。
 SERVICES = re.compile(r"kaistudy_|web_search|paper_|github_")
 OUTAGE = re.compile(
     r"^工具调用失败：(HTTPStatusError: .*'(429|5\d\d) |TimeoutError|(Connect|Read|Write|Pool)(Timeout|Error)|RemoteProtocolError"
     r"|RequestTimeoutError|ConnectionClosedError|RuntimeError: (博查返回错误|GitHub 的请求次数用完了))"
 )
+REFUSED = re.compile(r"^工具调用失败：HTTPStatusError: .*'40[123] ")  # 密钥、余额或权限；论文网站常常这样拒绝下载，不算
+NO_SEARCH = re.compile(r"^工具调用失败：RuntimeError: 博查返回错误 40[123]：")  # 后面的题也都搜不了
 DEGRADED = re.compile(r'"warning":\s*"')  # 知识库的检索接口失败时会降级
 
 
 class Unfinished(RuntimeError):
     """外部的问题，这一遍没有跑完，不算答错。"""
+
+
+class NoSearch(Unfinished):
+    """博查的余额用完了，或者密钥不对。不能再开始新的，充值后重跑。"""
 
 
 def cost(model: str, usage: dict[str, int], at: datetime) -> float:
@@ -327,6 +333,8 @@ def fake_tools(data: dict[str, Any]) -> dict[str, Callable[..., Awaitable[str]]]
             raise ValueError(f"repo 要填“用户名/仓库名”，例如 pytorch/pytorch：{repo}")
         path = (path or unquote(found[4] or "")).strip("/")
         text = repos.get("/".join(filter(None, (found[1], found[2], path))).casefold())
+        if not text and (root := repos.get(f"{found[1]}/{found[2]}".casefold())):
+            raise github.missing(path, "", root.partition("根目录：\n")[2].partition("\n\n")[0])
         return page.read_part(text, start, "文件" if path else "内容") if text else _hidden("github_read", {})
 
     tools = (web_search, web_open, paper_search, paper_read, github_search, github_read)
@@ -419,6 +427,8 @@ async def answer(item: Item, space: Space, knowledge: Server | None) -> dict[str
         turns = [run async for run in _full(item, space, Box(space, setup, data, knowledge), done)]
     else:
         turns = [run async for run in _basic(item, space, BasicBox(space, setup, data, None))]
+    if refused := next((call["result"] for call in space.calls if "fake" not in setup and NO_SEARCH.match(call["result"])), ""):
+        raise NoSearch(refused.removeprefix("工具调用失败：RuntimeError: "))
     return {
         "answers": [run.answer for run in turns],
         "stop_reason": turns[-1].stop_reason,
@@ -443,7 +453,7 @@ def _outage(call: dict[str, Any]) -> bool:
     if not SERVICES.match(call["name"]):
         return False
     if not call["ok"]:
-        return bool(OUTAGE.search(call["result"]))
+        return bool(OUTAGE.search(call["result"]) or call["name"] != "paper_read" and REFUSED.search(call["result"]))
     return call["name"].startswith("kaistudy_") and bool(DEGRADED.search(call["result"]))
 
 

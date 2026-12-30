@@ -95,7 +95,9 @@ def same(value: Any, wanted: float, tol: float | None = None, percent: bool = Fa
 
 
 def answers(text: str) -> dict[str, Any]:
-    blocks = re.findall(r"```(?:json)?[ \t]*\r?\n(.*?)```", text, re.S | re.I)
+    # 每个代码块都要配对，再挑出 JSON 的；只找 JSON 的话，会把别的代码块的结尾当成开头
+    found = re.findall(r"```([^\n`]*)\r?\n(.*?)```", text, re.S)
+    blocks = [block for language, block in found if language.strip().lower() in ("", "json")]
     start = text.rfind("\n{")
     for block in [*reversed(blocks), text[start + 1 :] if start >= 0 else text]:
         try:
@@ -211,9 +213,11 @@ def _edited(check: Item, record: Item) -> Points:
 
 
 def _language(answer: str) -> str:
+    """英文回答里可以有中文书名和章节名，但不能有成句的中文，成句的看有没有中文的逗号、句号。"""
     text = re.sub(r"```.*?```", "", answer, flags=re.S)
     chinese, latin = len(re.findall(r"[\u4e00-\u9fff]", text)), len(re.findall(r"[A-Za-z]+", text))
-    return "en" if latin > 20 and chinese < latin * 0.05 else "other"
+    most = 0.05 if re.search("[，。；！]", text) else 0.5
+    return "en" if latin > 20 and chinese < latin * most else "other"
 
 
 CHECKS: dict[str, Callable[[Item, Item, str], bool]] = {

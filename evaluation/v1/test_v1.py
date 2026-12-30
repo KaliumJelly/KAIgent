@@ -181,6 +181,63 @@ def test_json_is_found_in_common_shapes(answer):
     assert grade(ITEMS["c13"], record(answer))["status"] == "pass"
 
 
+FENCE = "```"
+# 第一次正式评测里的真实回答，删短了。前面有别的代码块，曾经误判成格式错误
+C10 = f"""关键代码在 `replace_most_similar_chunk()` 里：
+
+{FENCE}python
+    return                      # <-- 无条件 return，函数在这里就结束了
+    # Try fuzzy matching
+    res = replace_closest_edit_distance(whole_lines, part, part_lines, replace_lines)
+{FENCE}
+
+所以实际的匹配顺序是：`perfect_or_whitespace()` → `try_dotdotdots()`，然后 `return` 结束。
+
+{FENCE}json
+{{"when": "D"}}
+{FENCE}"""
+C12 = f"""**1. 默认配置**：
+
+{FENCE}python
+text_unit_prop: float = 0.5
+max_context_tokens: int = 12_000
+{FENCE}
+
+**2. 预算怎么切**：
+
+{FENCE}python
+community_tokens = max(int(max_context_tokens * community_prop), 0)
+{FENCE}
+
+- 三者相加正好 12000
+
+{FENCE}json
+{{"total": 12000, "text_units": 6000, "community": 1800, "local": 4200}}
+{FENCE}"""
+
+
+@pytest.mark.parametrize("id, answer", [("c10", C10), ("c12", C12)])
+def test_other_code_blocks_do_not_hide_the_json(id, answer):
+    assert grade(ITEMS[id], record(answer))["status"] == "pass"
+    assert grade(ITEMS[id], record(answer.rpartition(f"{FENCE}json")[0]))["status"] == "format"
+
+
+ENGLISH = """**Overfitting (过拟合)** is when a model fits the training data too closely: it captures the noise in that sample, so its error on
+new, unseen data is much higher than its training error. 百面机器学习 adds that a complex model learns the features of the noise itself.
+
+The usual cause is that the model's capacity is too large relative to the amount of data. Common remedies are more data, a simpler
+model, regularization such as weight decay or dropout, and early stopping, which halts training when validation error stops improving.
+
+Sources: 深度学习/蒲公英书.pdf (§2.2.2.2); 《动手学深度学习》 (§4.4 欠拟合和过拟合)"""
+CHINESE = "过拟合是指模型把训练数据里的噪声也学进去了，在新数据上表现很差。常见的办法有正则化、早停和增加数据。"
+
+
+def test_chinese_titles_are_fine_in_an_english_answer():
+    assert grade(ITEMS["b07"], record(ENGLISH))["status"] == "pass"
+    for answer in (CHINESE, f"{ENGLISH}\n\n{CHINESE}", CHINESE.replace("，", " ").replace("。", " "), f"Overfitting: {CHINESE}"):
+        assert grade(ITEMS["b07"], record(answer))["status"] == "fail", answer
+
+
 def test_corrections_can_be_worded_differently():
     text = SURVEY.replace("全部是模型自身的问题", "其中 36 次是模型自身的问题").replace("成绩最好，为 18.0%", "成绩不是最好的，为 12.7%").replace("保留了子节点总长度的 72%", "把子节点总长度压缩了 72%")
     assert grade(ITEMS["c26"], record(said(right(ITEMS["c26"])), files={"survey.md": text}))["status"] == "pass"

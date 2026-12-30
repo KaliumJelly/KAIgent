@@ -140,6 +140,8 @@ async def run_all(
                 if not isinstance(exc, Exception):
                     raise
                 failed, note = failed + 1, f"没有跑完，下次重跑：{why[:200]}"
+                if isinstance(exc, world.NoSearch):
+                    reason = reason or f"网页搜索用不了，{exc}"
             else:
                 _append(folder / "records.jsonl", record)
                 verdict = VERDICTS[judge(item, record)["status"]]

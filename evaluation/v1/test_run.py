@@ -415,8 +415,9 @@ def test_fake_github():
     assert json.loads(fetch("github_search", data, query="tavrilo")["result"])[0]["repo"] == "tavrilo/tavrilo"
     for repo in ("tavrilo/tavrilo", "https://github.com/Tavrilo/tavrilo", "https://github.com/tavrilo/tavrilo/blob/main/README.md"):
         assert "v4.3.1" in fetch("github_read", data, repo=repo)["result"]
-    for arguments in ({"repo": "tavrilo/other"}, {"repo": "tavrilo/tavrilo", "path": "docs"}):
-        assert "GitHub 上没有这个仓库、分支或路径" in fetch("github_read", data, **arguments)["result"]
+    assert "GitHub 上没有这个仓库、分支或路径" in fetch("github_read", data, repo="tavrilo/other")["result"]
+    listing = "GitHub 上这个仓库里没有 docs。根目录里有：\nCargo.toml（78 字节）\nREADME.md（137 字节）"
+    assert fetch("github_read", data, repo="tavrilo/tavrilo", path="docs")["result"].endswith(listing)
     assert "repo 要填" in fetch("github_read", data, repo="tavrilo")["result"]
 
 
@@ -569,6 +570,36 @@ def test_the_budget_stops_new_attempts(tmp_path, monkeypatch):
     assert asyncio.run(run_all(jobs[2:], folder, "basic", budget=9.0)) == "" and len(model.asked) == 5
 
 
+def test_an_empty_search_account_stops_the_run(tmp_path, monkeypatch):
+    """答完了也不算，充值后重跑；不是等连续几遍都失败才停。"""
+    broke = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(403, json={"message": "not enough money"})))
+    monkeypatch.undo()
+    monkeypatch.setenv("BOCHA_API_KEY", "test")
+    monkeypatch.setattr(search, "_http", lambda: broke)
+    model = Model(monkeypatch, says("", use("web_search", query="x")), says('```json\n{"requests": 25}\n```'), says("391"))
+    jobs, folder = [(ITEMS["c13"], 1), (ITEMS["s01"], 1)], tmp_path / "full"
+    reason = asyncio.run(run_all(jobs, folder))
+    assert "网页搜索用不了" in reason and "余额不足" in reason and "not enough money" in reason and len(model.asked) == 2
+    (row,) = reporting.load_jsonl(folder / "unfinished.jsonl")
+    assert row["id"] == "c13" and "余额不足" in row["reason"] and row["cost"] > 0 and not (folder / "records.jsonl").exists()
+    assert len(evaluation.plan([ITEMS["c13"], ITEMS["s01"]], None, folder, NOW)[0]) == 2
+
+
+def test_verdicts_by_people_are_counted(tmp_path, monkeypatch):
+    Model(monkeypatch, says("甲"), says("乙"), says("丙"))
+    folder = tmp_path / "full"
+    asyncio.run(run_all([(ITEMS[id], 1) for id in ("c29", "c30")] + [(ITEMS["c29"], 2)], folder))
+    before = (folder / "records.jsonl").read_bytes()
+    assert "| 复杂题 | — |" in reporting.report(tmp_path)
+    (folder / "manual.json").write_text('{"c29-1": "pass", "c30-1": "fail"}', encoding="utf-8")
+    text = reporting.report(tmp_path)
+    assert "| 复杂题 | 1/2（50%） |" in text and "要人看：c29 第 2 遍" in text and "由人判的：c29 第 1 遍、c30 第 1 遍" in text
+    assert "- c30 第 1 遍：人判的" in text and (folder / "records.jsonl").read_bytes() == before
+    (folder / "manual.json").write_text('{"c29-1": "对"}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="pass 或 fail"):
+        reporting.report(tmp_path)
+
+
 def test_stops_when_nothing_works(tmp_path, monkeypatch):
     model = Model(monkeypatch, *[ValueError("密钥不对")] * 9)
     jobs = [(ITEMS["s01"], number) for number in range(1, 9)]
@@ -610,7 +641,7 @@ def test_a_broken_service_is_reported_and_still_counts(tmp_path, monkeypatch):
     asyncio.run(run_all(jobs, folder))
     left, done = evaluation.plan([ITEMS["c13"]], 2, folder, NOW)
     assert not left and done == 2  # 只重跑答错的，分数会偏高
-    assert "工具接口临时出过错，成绩照算：c13 第 1 遍、c13 第 2 遍" in reporting.report(tmp_path)
+    assert "工具接口出过错，成绩照算：c13 第 1 遍、c13 第 2 遍" in reporting.report(tmp_path)
 
 
 @pytest.mark.parametrize("name, ok, result, outage", [
@@ -620,6 +651,11 @@ def test_a_broken_service_is_reported_and_still_counts(tmp_path, monkeypatch):
     ("paper_read", False, "工具调用失败：HTTPStatusError: Client error '404 Not Found' for url 'x'", False),
     ("github_read", False, "工具调用失败：FileNotFoundError: GitHub 上没有这个仓库、分支或路径", False),
     ("web_open", False, "工具调用失败：ConnectError: ", False),
+    ("web_open", False, "工具调用失败：HTTPStatusError: Client error '403 Forbidden' for url 'x'", False),
+    ("web_search", False, "工具调用失败：RuntimeError: 博查返回错误 403：余额不足", True),
+    ("github_read", False, "工具调用失败：HTTPStatusError: Client error '401 Unauthorized' for url 'x'", True),
+    ("paper_search", False, "工具调用失败：HTTPStatusError: Client error '403 Forbidden' for url 'x'", True),
+    ("paper_read", False, "工具调用失败：HTTPStatusError: Client error '403 Forbidden' for url 'x'", False),
     ("kaistudy_search", True, '{"results": [], "warning": "向量检索失败"}', True),
     ("kaistudy_search", True, '{"results": [], "warning": null}', False),
 ])  # fmt: skip

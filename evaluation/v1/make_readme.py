@@ -25,15 +25,14 @@ INTRO = """\
 - **判分**：{program} 道由程序判，只有 {manual} 道（{manual_ids}）由人看。每题有几个要点，全对才算过，另外记下对了几个。
 - **复杂题**：要求模型最后用 JSON 列出答案，程序只比对 JSON。JSON 缺失或写坏了，单独记成“格式错误”。
 - **小场景**：用固定的假数据，软件、网页和记录都是虚构的，网址打不开。评测时由程序直接返回这些内容，点“查看素材”能看到。每题跑 3 遍，看稳不稳定。
-- **A/B**：完整版和只有网页搜索、打开网页的精简版，用标了 ✓ 的题比较。标 — 的题，精简版没有对应的功能。
 - **答案**：论文写明版本，源码固定到版本号，逐题核对过原文。知识库里的书只写书名和章节。
 
 题目有改动就升级题集版本。不同版本的分数不能直接比。
 
 ## 概览
 
-| 组别 | 题数 | 考什么 | 每题跑几遍 | 参加 A/B |
-|---|---:|---|---:|---:|
+| 组别 | 题数 | 考什么 | 每题跑几遍 |
+|---|---:|---|---:|
 """
 
 
@@ -117,11 +116,11 @@ def readme(items: list[Item]) -> str:
     text = INTRO.format(total=len(items), program=len(items) - len(manual), manual=len(manual), manual_ids="、".join(manual))
     groups = {name: [item for item in items if item["group"] == name] for name in GROUPS}
     for name, (title, about) in GROUPS.items():
-        text += f"| [{title}](#{title}) | {len(groups[name])} | {about} | {groups[name][0]['repeat']} | {sum(item['ab'] for item in groups[name])} |\n"
+        text += f"| [{title}](#{title}) | {len(groups[name])} | {about} | {groups[name][0]['repeat']} |\n"
     for name, (title, _) in GROUPS.items():
-        text += f"\n## {title}\n\n| 编号 | 题目 | 考点 | 参考答案 | 出处 | A/B |\n|---|---|---|---|---|:-:|\n"
+        text += f"\n## {title}\n\n| 编号 | 题目 | 考点 | 参考答案 | 出处 |\n|---|---|---|---|---|\n"
         for item in groups[name]:
-            text += f"| {item['id']} | {question(item)}{material(item)} | {cell(item['about'])} | {cell(item['answer'])} | {source(item)} | {'✓' if item['ab'] else '—'} |\n"
+            text += f"| {item['id']} | {question(item)}{material(item)} | {cell(item['about'])} | {cell(item['answer'])} | {source(item)} |\n"
     return text
 
 

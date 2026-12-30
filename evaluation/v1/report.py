@@ -20,6 +20,15 @@ def judge(item: Item, record: Record) -> dict[str, Any]:
     return {**grade(item, record), "repeat": record["repeat"]}
 
 
+def verdicts(folder: Path) -> dict[str, str]:
+    """人判的结果，写在 manual.json 里，例如 {"c29-1": "pass", "c30-1": "fail"}，数字是第几遍。原始记录不动。"""
+    path = folder / "manual.json"
+    found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if wrong := {*found.values()} - {"pass", "fail"}:
+        raise SystemExit(f"{path} 里只能写 pass 或 fail：{'、'.join(map(str, wrong))}")
+    return found
+
+
 def latest(folder: Path) -> dict[Key, Record]:
     """每道题每一遍的记录，重跑过的以最后一次为准。"""
     return {(row["id"], row["repeat"]): row for row in load_jsonl(folder / "records.jsonl")}
@@ -78,7 +87,10 @@ def _scenes(items: dict[str, Item], graded: dict[Key, dict[str, Any]]) -> list[s
 
 def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str], dict[Key, dict[str, Any]]]:
     records = {key: row for key, row in latest(folder).items() if key[0] in items}
-    graded = {key: judge(items[key[0]], row) for key, row in records.items()}
+    graded, manual = {key: judge(items[key[0]], row) for key, row in records.items()}, verdicts(folder)
+    judged = [key for key, one in graded.items() if one["status"] == "manual" and f"{key[0]}-{key[1]}" in manual]
+    for key in judged:
+        graded[key]["status"] = manual[f"{key[0]}-{key[1]}"]
     (folder / "grades.jsonl").write_text("".join(json.dumps(one, ensure_ascii=False) + "\n" for one in graded.values()), encoding="utf-8")
 
     def those(*statuses: str) -> list[Key]:
@@ -104,8 +116,9 @@ def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str]
     lines += [
         f"- 跑了 {len(records)} 遍，累计 ${spent(folder):.3f}，包括没跑完和重跑的",
         f"- 要人看：{names(those('manual'))}",
+        f"- 由人判的：{names(sorted(judged))}",
         f"- 没有跑完，下次重跑：{names(sorted(broken))}",
-        f"- 工具接口临时出过错，成绩照算：{names(sorted(key for key, row in records.items() if row['outages']))}",
+        f"- 工具接口出过错，成绩照算：{names(sorted(key for key, row in records.items() if row['outages']))}",
         f"- 屏蔽过 KAIgent 自己的仓库：{names(sorted(key for key, row in records.items() if row['leaked']))}",
         "",
         "没通过的：",
@@ -113,7 +126,7 @@ def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str]
     ]
     for key in those("fail", "format"):
         wrong = [point for point, right in graded[key]["points"].items() if not right]
-        lines.append(f"- {names([key])}：{'格式错误' if graded[key]['status'] == 'format' else '，'.join(wrong)}")
+        lines.append(f"- {names([key])}：{'格式错误' if graded[key]['status'] == 'format' else '，'.join(wrong) or '人判的'}")
     return [*lines, *([] if those("fail", "format") else ["- 无"]), ""], graded
 
 
