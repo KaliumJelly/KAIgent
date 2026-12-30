@@ -33,7 +33,7 @@ async def stream(
         model=model.model,
         messages=_outgoing(model, messages),
         **tools,
-        **{model.max_tokens_field: settings.MODEL_MAX_TOKENS},
+        **{model.max_tokens_field: model.max_output},
         stream=True,
         stream_options={"include_usage": True},
         **({"extra_body": params} if params else {}),

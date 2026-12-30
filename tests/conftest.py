@@ -7,7 +7,7 @@ os.environ["TRACE_ENABLED"] = "false"
 os.environ["DS_API"] = "test"
 os.environ["KAIGENT_MODEL"] = ""
 
-from agent import settings
+from agent import prefs, settings
 from agent.harness import chat, commands, images, mcp, runner, runs, tidy, trash
 from agent.harness.memory import Memory
 from agent.harness.sessions import Sessions
@@ -34,5 +34,10 @@ def memory_store(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "SKILLS_DIR", tmp_path / "skills")
     mcp.config.cache_clear()
     monkeypatch.setattr(settings, "FILES_DIR", tmp_path / "files")
+    monkeypatch.setattr(prefs, "file", lambda: tmp_path / "settings.json")  # 不用本机的设置、自己接入的模型和密钥
+    monkeypatch.setattr(prefs, "_known", {**prefs.DEFAULTS, "language": "zh"})
+    monkeypatch.setattr(models, "own_file", lambda: tmp_path / "own_models.toml")
+    monkeypatch.setattr(settings, "_registry", lambda name: "")
+    monkeypatch.setattr(settings, "dotenv_values", lambda path: {})
     monkeypatch.setattr(settings, "MEMORY_TIDY", False)  # 要测的地方再打开
     return store

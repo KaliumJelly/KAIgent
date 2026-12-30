@@ -47,7 +47,7 @@ async def stream(
         request["extra_body"] = params
     finished = False
     async with _client(model.base_url, model.key()).messages.stream(
-        model=model.model, max_tokens=settings.MODEL_MAX_TOKENS, **request
+        model=model.model, max_tokens=model.max_output, **request
     ) as events:
         try:
             async for event in events:

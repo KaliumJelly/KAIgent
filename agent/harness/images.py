@@ -19,6 +19,7 @@ from typing import Any
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from agent import settings
+from agent.i18n import later, listing, t
 from agent.llm import models
 from agent.llm.types import Message
 
@@ -29,8 +30,8 @@ MAX_PNG_BYTES = 2_000_000  # 超过时改存 JPEG，多半是照片
 MAX_IMAGES = 10  # 一个问题，或者一次取回，最多几张
 UNUSED_DAYS = 1  # 上传后这么久没有用到就清掉
 SUFFIXES = {"image/jpeg": ".jpg", "image/png": ".png"}
-DEFAULT_QUESTION = "说明这张图片的内容。"
-USAGE = "用法：/image 图片路径 问题。路径里有空格时加引号，可以连着写几张图的路径。"
+DEFAULT_QUESTION = later("说明这张图片的内容。")
+USAGE = later("用法：/image 图片路径 问题。路径里有空格时加引号，可以连着写几张图的路径。")
 MARK = re.compile(r"\[图片 [^\[\]\n]* #([0-9a-f]{12})\]")
 
 
@@ -41,22 +42,23 @@ class ImageError(ValueError):
 def prepare(data: bytes) -> tuple[bytes, str]:
     """检查并重新编码，返回内容和格式。只看内容不看文件名；大图缩小，按拍摄方向转正，去掉拍摄地点等附加信息。"""
     if len(data) > MAX_BYTES:
-        raise ImageError(f"图片太大，最多 {MAX_BYTES // 1_000_000} MB")
+        raise ImageError(t("图片太大，最多 {size} MB", size=MAX_BYTES // 1_000_000))
     try:
         with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as opened:
             if opened.width * opened.height > MAX_PIXELS:
-                raise ImageError(f"图片的像素太多：{opened.width}×{opened.height}，最多 {MAX_PIXELS // 1_000_000}M 像素")
+                now = f"{opened.width}×{opened.height}"
+                raise ImageError(t("图片的像素太多：{now}，最多 {size}M 像素", now=now, size=MAX_PIXELS // 1_000_000))
             photo = opened.format not in ("PNG", "WEBP")
             image = ImageOps.exif_transpose(opened)
             image = image.convert("RGBA" if image.has_transparency_data else "RGB")
     except ImageError:
         raise
     except UnidentifiedImageError:
-        raise ImageError("不是能识别的图片，只支持 JPG、PNG 和 WebP") from None
+        raise ImageError(t("不是能识别的图片，只支持 JPG、PNG 和 WebP")) from None
     except Image.DecompressionBombError:
-        raise ImageError(f"图片的像素太多，最多 {MAX_PIXELS // 1_000_000}M 像素") from None
+        raise ImageError(t("图片的像素太多，最多 {size}M 像素", size=MAX_PIXELS // 1_000_000)) from None
     except Exception as exc:  # 坏文件在解码时会抛出各种异常
-        raise ImageError("图片已经损坏，打不开") from exc
+        raise ImageError(t("图片已经损坏，打不开")) from exc
     image.info.clear()
     image.thumbnail((MAX_SIDE, MAX_SIDE))
     if not photo:
@@ -145,7 +147,7 @@ def unmarked(text: str) -> str:
 def check_model() -> None:
     model = models.current()
     if not model.vision:
-        raise ImageError(f"现在的模型 {model.name} 不能看图，用 /model 换一个；它其实能看图时，在 models.toml 里加上 vision = true")
+        raise ImageError(t("现在的模型 {name} 不能看图，用 /model 换一个；它其实能看图时，在 models.toml 里加上 vision = true", name=model.name))
 
 
 def ask(question: str, ids: Iterable[str]) -> str:
@@ -155,9 +157,9 @@ def ask(question: str, ids: Iterable[str]) -> str:
         return question
     check_model()
     if len(ids) > MAX_IMAGES:
-        raise ImageError(f"一个问题最多带 {MAX_IMAGES} 张图片")
+        raise ImageError(t("一个问题最多带 {count} 张图片", count=MAX_IMAGES))
     if missing := [id for id in ids if not default_images().file(id)]:
-        raise ImageError(f"没有这张图片：{'、'.join(missing)}")
+        raise ImageError(t("没有这张图片：{names}", names=listing(missing)))
     return "\n".join([f"{question}\n", *(mark(id) for id in ids)])
 
 
@@ -173,20 +175,20 @@ def parse(rest: str) -> tuple[list[Path], str]:
         paths.append(path)
         rest = rest[found.end() :]
     if not paths:
-        raise ImageError(USAGE)
-    return paths, rest or DEFAULT_QUESTION
+        raise ImageError(t(USAGE))
+    return paths, rest or t(DEFAULT_QUESTION)
 
 
 def read(path: Path) -> bytes:
     """读本机的一个图片文件，只给命令行用。"""
     if not path.is_file():
-        raise ImageError(f"没有这个文件：{path}。路径里有空格时要加引号")
+        raise ImageError(t("没有这个文件：{path}。路径里有空格时要加引号", path=path))
     if path.stat().st_size > MAX_BYTES:
-        raise ImageError(f"图片太大，最多 {MAX_BYTES // 1_000_000} MB：{path.name}")
+        raise ImageError(t("图片太大，最多 {size} MB", size=MAX_BYTES // 1_000_000))
     try:
         return path.read_bytes()
     except OSError as exc:
-        raise ImageError(f"读不了这个文件：{path}（{exc.strerror}）") from None
+        raise ImageError(t("读不了这个文件：{path}（{error}）", path=path, error=exc.strerror)) from None
 
 
 def attached(message: Message, ids: list[str]) -> Message:

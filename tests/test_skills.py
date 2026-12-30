@@ -7,7 +7,7 @@ import pytest
 from agent import settings
 from agent.harness import chat
 from agent.harness import commands
-from agent.harness.commands import Ask, Notice, expand, listed, overview
+from agent.harness.commands import Ask, Notice, expand, listed, options, overview
 from agent.harness.mcp import Connection, Server
 from agent.harness.skills import SkillTools, load_skills
 from agent.harness.toolbox import Toolbox
@@ -117,10 +117,10 @@ def test_the_model_sees_only_names_until_it_reads(world):
 def test_a_named_skill_is_loaded_but_the_history_keeps_the_users_words(world):
     make("notes")
     world.respond = lambda messages: says("好")
-    talk(world, "/notes 整理这篇", skills=load_skills(settings.SKILLS_DIR))
+    talk(world, "/skills notes 整理这篇", skills=load_skills(settings.SKILLS_DIR))
     sent = world.asked[0][-1]["content"]
     assert "第一步，读 模板.md。" in sent and sent.endswith("整理这篇")
-    assert world.sessions.load("会话")[0].question == "/notes 整理这篇"
+    assert world.sessions.load("会话")[0].question == "/skills notes 整理这篇"
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ def test_builtin_commands(box):
     assert interpret("/think medium", box).value == "high" and "不支持" in interpret("/think medium", box).text
     assert "没有换" in interpret("/think 很深", box).text and "现在是 high" in interpret("/think", box, "high").text
     for text in ("/", "/help", "/HELP"):
-        assert interpret(text, box) == Notice(overview(box))
+        assert interpret(text, box) == Notice(overview())
 
 
 def test_unknown_commands_are_not_sent_to_the_model(box):
@@ -159,28 +159,68 @@ def test_unknown_commands_are_not_sent_to_the_model(box):
 
 
 def test_server_commands(box):
-    assert interpret("/kaistudy 注意力是什么", box) == Ask("/kaistudy 注意力是什么")
-    asked = expand("/kaistudy 注意力是什么", box)
-    assert "kaistudy_search" in asked and asked.endswith("注意力是什么")
-    assert "kaistudy_search" in interpret("/kaistudy", box).text
-    assert "连不上" in interpret("/down 问题", box).text and "没有启用" in interpret("/unused 问题", box).text
+    assert interpret("/mcp kaistudy 注意力是什么", box) == Ask("/mcp kaistudy 注意力是什么")
+    names = [name for name in box.servers[0].tools]
+    assert expand("/mcp KAIStudy  注意力 是什么\n第二行", box) == f"（用户指定这个问题优先用 kaistudy 的工具：{'、'.join(names)}。）\n\n注意力 是什么\n第二行"
+    assert "kaistudy_search" in interpret("/mcp kaistudy", box).text
+    assert "连不上" in interpret("/mcp down 问题", box).text and "没有启用" in interpret("/mcp unused 问题", box).text
+    assert "没有 MCP 服务器 别的" in interpret("/mcp 别的", box).text and expand("/mcp 别的 问题", box) == "/mcp 别的 问题"
+    shown = interpret("/mcp", box)
+    assert shown.action == "mcp" and f"kaistudy  可用，{len(names)} 个工具" in shown.text and "unused  没有启用" in shown.text and "Down  用不了" in shown.text
+
+
+def test_skill_commands(box):
+    assert interpret("/skills notes 问题", box) == Ask("/skills notes 问题")
+    text = expand("/skills notes 问题", box)
+    assert text.startswith("（用户指定用 skill notes，下面是它的说明，照着做。）") and text.endswith("（说明到此结束，下面是用户的问题。）\n\n问题")
+    assert expand("/skills notes", box).endswith("按这个 skill 的说明开始。")
+    assert "没有 skill 别的" in interpret("/skills 别的 问题", box).text
+    assert "notes  写笔记" in interpret("/skills", box).text and "help  和内置命令重名" in interpret("/skills", box).text
+
+
+def test_nothing_connected_yet():
+    for command in ("/mcp", "/skills"):
+        said = interpret(command, Toolbox())
+        assert "docs/extensions.md" in said.text and said.action is None
+
+
+def test_names_are_only_under_mcp_and_skills(box):
+    for text in ("/kaistudy 问题", "/notes 问题"):
+        assert "没有 /" in interpret(text, box).text and expand(text, box) == text
+    assert not {"kaistudy", "notes"} & set(listed()) and listed()["help"].startswith("列出")
 
 
 def test_a_server_that_came_back_is_noticed():
     down = Server("kaistudy", Connection(kaistudy))
     down.error = "启动时没连上"
-    assert interpret("/kaistudy 注意力是什么", Toolbox([down])) == Ask("/kaistudy 注意力是什么") and not down.error
+    text = "/mcp kaistudy 注意力是什么"
+    assert interpret(text, Toolbox([down])) == Ask(text) and not down.error
 
 
-def test_builtin_wins_over_skills_and_skills_over_servers(box):
-    assert listed(box)["help"].startswith("列出") and listed(box)["notes"] == "skill：写笔记"
-    assert "写笔记" not in interpret("/help", box).text.split("重名")[1] and "help、notes" in overview(box)
-    assert "第一步" in expand("/notes 问题", box)
+def test_what_can_come_next(box):
+    assert set(options("/m", box)) == {"/model", "/mode", "/mcp", "/memory"}
+    assert [*options("/mcp ", box)] == ["kaistudy", "Down", "notes"] and [*options("/mcp d", box)] == ["Down"]
+    assert [*options("/skills n", box)] == ["notes"]
+    assert [*options("/model ", box)] == ["deepseek", "claude", "use", "add", "edit", "remove"] and options("/model edit ", box) == {}
+    assert [*options("/mode ", box)] == ["auto", "manual"] and "high" in options("/think ", box)
+    assert [*options("/setting ", box)] == ["language"] and [*options("/setting language ", box)] == ["en", "zh"]
+    assert set(options("/kb ", box)) == {"add", "remove", "list"}
+    for text in ("", "普通", "/kb add D:/", "/mcp kaistudy 问", "/home/user", "/mode auto\n"):
+        assert options(text, box) == {}
+
+
+def test_the_language_can_be_changed(box):
+    assert "中文" in interpret("/setting", box).text and "没有 theme" in interpret("/setting theme", box).text
+    assert "只能是 en 或 zh" in interpret("/setting language fr", box).text
+    assert interpret("/setting language EN", box).text == "The language is now English."
+    assert "There is no command" in interpret("/nots", box).text and listed()["new"] == "Start a new conversation"
+    assert interpret("/setting language zh", box).text == "界面语言换成 中文。"
 
 
 def test_changing_the_model(box, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
-    assert "deepseek、claude" in interpret("/model", box).text
+    shown = interpret("/model", box).text
+    assert "deepseek  deepseek-flash  (正在用)" in shown and "(没有设置 ANTHROPIC_API_KEY)" in shown
     assert "没有配置 ANTHROPIC_API_KEY" in interpret("/model claude", box).text and models.current().name == "deepseek"
     assert "没有模型 gpt" in interpret("/model gpt", box).text
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")

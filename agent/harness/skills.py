@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from agent.harness.tools.page import read_part
+from agent.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -95,15 +96,18 @@ def load_skills(root: Path) -> tuple[Skill, ...]:
 
 
 def _skill(path: Path) -> Skill:
-    front = FRONT.match(_load(path))
+    try:
+        front = FRONT.match(_load(path))
+    except ValueError as exc:
+        raise ValueError(t("文件太大，或者不是 UTF-8 编码")) from exc
     values = yaml.safe_load(front[1]) if front else None
     if not isinstance(values, dict):
-        raise ValueError("开头要有用 --- 包起来的 name 和 description")
+        raise ValueError(t("开头要有用 --- 包起来的 name 和 description"))
     name, description = values.get("name"), values.get("description")
     if not isinstance(name, str) or not NAME.fullmatch(name) or len(name) > 64:
-        raise ValueError(f"name 只能用小写字母、数字和单个 -，最多 64 个字符：{name}")
+        raise ValueError(t("name 只能用小写字母、数字和单个 -，最多 64 个字符：{name}", name=name))
     if not isinstance(description, str) or not description.strip() or len(description) > 1024:
-        raise ValueError("description 要写清楚它做什么、什么时候用，最多 1024 个字符")
+        raise ValueError(t("description 要写清楚它做什么、什么时候用，最多 1024 个字符"))
     return Skill(name, " ".join(description.split()), path.parent.resolve())
 
 

@@ -11,7 +11,8 @@ from agent import cli
 from agent.cli import Chat, talk
 from agent.harness import commands
 from agent.harness.chat import SessionDeleted
-from agent.terminal import last_rows, safe
+from agent.harness.skills import load_skills
+from agent.terminal import Terminal as Window, by_words, last_rows, safe, shortened
 from tests.test_loop import FakeToolbox, call, says
 from tests.test_permission import write, written
 from tests.test_runs import Stage, look, script, users
@@ -25,12 +26,14 @@ def stage(tmp_path, monkeypatch):
 
 
 class Terminal:
-    def __init__(self, stage, blocks=False):
+    def __init__(self, stage, blocks=False, dialog=None):
         """blocks：像真实终端那样按块显示 Markdown，这里在每块外面加上尖括号。"""
         self.lines, self.tail = [], ""
         self.runs = stage.runs()
         block = (lambda text: self.lines.append(f"<{text}>")) if blocks else None
-        self.chat = Chat(self.runs, FakeToolbox(stage.lookup), self.lines.append, self.live, block)
+        self.doing, self.notes, self.dialog = [], [], dialog
+        more = (self.doing.append, self.notes.append, dialog)
+        self.chat = Chat(self.runs, FakeToolbox(stage.lookup), self.lines.append, self.live, block, *more)
 
     def live(self, text):
         self.tail = text
@@ -226,6 +229,26 @@ def test_auto_still_asks_for_external_tools(stage):
     asyncio.run(play())
 
 
+def test_menus_do_the_same_as_typing_the_command(stage, monkeypatch):
+    from tests.test_connect import Script
+    from tests.test_skills import make
+
+    make("notes")
+
+    async def play():
+        terminal = Terminal(stage, dialog=Script("notes", "整理", "use claude", None))
+        terminal.chat._toolbox.skills = load_skills(cli.settings.SKILLS_DIR)
+        await terminal.type("/skills")
+        await terminal.done()
+        assert "› /skills notes 整理" in terminal.lines and questions(stage, terminal.chat.session_id) == ["/skills notes 整理"]
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        await terminal.type("/model")
+        assert "claude-opus-5-6" in terminal.chat.status() and cli.prefs.load()["model"] == "claude"
+        await terminal.type("/model")  # Esc
+
+    asyncio.run(play())
+
+
 def test_memory_can_be_read(stage):
     async def play():
         terminal = Terminal(stage)
@@ -235,7 +258,7 @@ def test_memory_can_be_read(stage):
         memory.edit("user.md", 0, "- 在学注意力\n- 喜欢简短")
         memory.edit("project/论文.md", 0, "# 论文：在写第二章\n\n- 待办")
         await terminal.type("/memory")
-        assert "  project/论文.md：论文：在写第二章" in terminal.lines[-1] and "  user.md：2 行" in terminal.lines[-1]
+        assert "  project/论文.md  论文：在写第二章" in terminal.lines[-1] and "  user.md  2 行" in terminal.lines[-1]
         for name in ("user.md", "USER", "论文", "project/论文"):
             await terminal.type(f"/memory {name}")
             assert ("- 待办" if "论文" in name else "- 喜欢简短") in terminal.lines[-1]
@@ -262,7 +285,11 @@ def test_markdown_is_shown_block_by_block(stage):
 
 
 def test_a_restarted_reply_drops_the_unfinished_block(stage):
-    terminal = Terminal(stage, blocks=True)
+    async def play():
+        return Terminal(stage, blocks=True)
+
+    terminal = asyncio.run(play())
+    terminal.chat._start_work = lambda work: None  # 计时要有事件循环
     for event in ({"type": "text", "text": "# 完\n\n半"}, {"type": "restart"}, {"type": "text", "text": "重来"}):
         terminal.chat._show(event)
     terminal.chat._end_line()
@@ -354,9 +381,98 @@ def test_a_slow_command_does_not_block_typing(stage, monkeypatch):
     asyncio.run(play())
 
 
+def test_the_state_is_shown_at_once_and_timed(stage, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(cli, "clock", lambda: now[0])
+
+    async def play():
+        terminal = Terminal(stage)
+        stage.respond = script(says("先查", look("甲", "1"), look("乙", "2")), says("答完"))
+        for name in ("模型1", "甲", "模型2"):
+            stage.hold(name)
+        await terminal.type("问题")
+        assert terminal.doing == ["思考中… 0s"]  # 还没有收到任何内容
+        await stage.at("模型1")
+        now[0] += 65
+        terminal.chat._show_work()
+        assert terminal.doing[-1] == "思考中… 1m 05s"
+        stage.gates["模型1"].set()
+        await stage.at("甲")
+        await asyncio.sleep(0.01)
+        assert terminal.notes == ["  思考了 1m 05s"] and terminal.doing[-2:] == ["回答中… 0s", "使用工具中… 0s"]
+        stage.gates["甲"].set()  # 两个工具都跑完，才轮到模型，重新计时
+        await stage.at("模型2")
+        assert terminal.doing[-1] == "思考中… 0s" and terminal.doing.count("思考中… 0s") == 2
+        now[0] += 0.5  # 太短，不留
+        stage.gates["模型2"].set()
+        await terminal.done()
+        assert terminal.notes == ["  思考了 1m 05s"] and terminal.doing[-1] == ""
+        await asyncio.wait_for(terminal.chat._ticking, 2)  # 不再计时
+
+    asyncio.run(play())
+
+
+def test_nothing_is_timed_after_stopping_or_while_waiting(stage):
+    async def play():
+        terminal = Terminal(stage)
+        stage.respond = script(says("", write("a.md", "甲", "1")), says("好"))
+        await terminal.type("写文件")
+        await terminal.done()
+        assert terminal.chat.state == "approval" and terminal.doing[-1] == ""
+        await terminal.type("n")
+        await terminal.done()
+        assert "  × file_write：你没有允许，没有执行" in terminal.lines  # 不显示写给模型看的话
+        stage.hold(f"模型{len(stage.asked) + 1}")
+        await terminal.type("再问")
+        await terminal.chat.interrupt()
+        assert terminal.doing[-1] == "" and not terminal.chat._work
+
+    asyncio.run(play())
+
+
 def test_what_is_being_written_is_folded_to_the_window():
     assert last_rows("一二三四五", 4, 9) == "一二\n三四\n五" and last_rows("一二三四五", 4, 2) == "三四\n五"
     assert last_rows("ab\n\n中c", 3, 9) == "ab\n\n中c" and last_rows("", 5, 3) == ""
+    assert shortened("一二三", 6) == "一二三" and shortened("一二三四", 6) == "一二…"
+
+
+def test_long_english_is_wrapped_between_words():
+    assert by_words("  one two three", 9) == "  one two\n  three" and by_words("    code stays as it is", 9) == "    code stays as it is"
+    assert by_words("中文 不管 多长 都不动", 9) == "中文 不管 多长 都不动" and by_words("a\n\nb", 9) == "a\n\nb"
+
+
+def test_menus_and_fields_with_real_keys():
+    """真的按键：默认停在第一项，除非另外指定；Esc 返回，Ctrl+C 取消，都不影响正在读的输入行。"""
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    async def play():
+        with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+            window = Window(lambda typed: {}, lambda: ["状态"], lambda: True)
+            reading = asyncio.create_task(window.read())
+
+            async def answer(waiting, *typed):
+                task = asyncio.create_task(waiting)
+                for key in typed:
+                    await asyncio.sleep(0.03)
+                    keys.send_text(key)
+                return await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+
+            choices = {"yes": "换", "": "不换", "c": "丙"}
+            assert await answer(window.choose("题", choices), "\r") == ["yes"]
+            assert await answer(window.choose("题", choices, ""), "\r") == [""]
+            assert await answer(window.choose("题", choices), "打字", "\x1b[A", "\r") == ["c"]
+            assert await answer(window.choose("题", choices), "\x1b[B", "\x1b[B", "\x1b[B", "\r") == ["yes"]
+            assert await answer(window.choose("题", choices), "\x1b") == [None]
+            assert await answer(window.ask("题", "已经填好"), "了", "\r") == ["已经填好了"]
+            assert await answer(window.ask("题"), "\r") == [""] and await answer(window.ask("题", "x"), "\x1b") == [None]
+            (cancelled,) = await answer(window.choose("题", choices), "\x03")
+            assert isinstance(cancelled, asyncio.CancelledError) and not reading.done() and not window.asking.is_set()
+            keys.send_text("普通输入\r")
+            assert await asyncio.wait_for(reading, 3) == "普通输入"
+
+    asyncio.run(play())
 
 
 def test_control_characters_never_reach_the_screen():
@@ -399,4 +515,5 @@ def test_piped_input_works_with_chinese(tmp_path):
     )
     text = done.stdout.decode("utf-8")
     assert done.returncode == 0, done.stderr.decode(errors="replace")
-    assert "/compact  压缩这个会话的上下文" in text and "没有 /查 这个命令" in text
+    assert "/compact  Compact the context" in text and "There is no command /查" in text  # 默认是英文
+    assert "SOCKS" not in done.stderr.decode(errors="replace")

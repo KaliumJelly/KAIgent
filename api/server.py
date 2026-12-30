@@ -30,6 +30,7 @@ from agent.harness.runs import Conflict, Runs
 from agent.harness.sessions import default_sessions
 from agent.harness.tidy import tidy_on_start
 from agent.harness.toolbox import open_toolbox
+from agent.i18n import t
 from agent.llm import models
 from agent.runtime.control import Event
 
@@ -63,7 +64,7 @@ app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)
 async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse:
-    return JSONResponse(status_code=429, content={"error": "请求太频繁", "detail": str(exc)})
+    return JSONResponse(status_code=429, content={"error": t("请求太频繁"), "detail": str(exc)})
 
 
 @app.exception_handler(SessionDeleted)
@@ -91,7 +92,7 @@ async def conflict(request: Request, exc: ValueError) -> JSONResponse:
 @app.exception_handler(Exception)
 async def unexpected(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("请求失败：%s %s", request.method, request.url.path, exc_info=exc)
-    return JSONResponse(status_code=500, content={"error": "内部错误", "detail": type(exc).__name__})
+    return JSONResponse(status_code=500, content={"error": t("内部错误"), "detail": type(exc).__name__})
 
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -143,7 +144,7 @@ def check_api_key(x_api_key: Annotated[str, Header()] = "") -> None:
     """KAIGENT_API_KEY 为空时不校验，方便本地使用。"""
     expected = os.getenv("KAIGENT_API_KEY", "")
     if expected and not secrets.compare_digest(x_api_key.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="X-API-Key 不正确")
+        raise HTTPException(status_code=401, detail=t("X-API-Key 不正确"))
 
 
 def _keep(store: OrderedDict[str, Any], key: str, value: Any) -> None:
@@ -175,7 +176,7 @@ async def _answer(
     # 同一会话的问题按顺序处理，不同会话互不等待。
     question = await _interpret(payload.question, session_id, payload.images, attended=False)
     if isinstance(question, Notice):
-        text = "这个接口不能用 /new 和 /resume。" if question.action in ("new", "resume") else question.text
+        text = t("这个接口不能用 /new 和 /resume。") if question.action in ("new", "resume") else question.text
         return {"answer": text, "session_id": session_id, "stop_reason": "notice", "elapsed_s": 0.0}
     run = await app.state.runs.ask(session_id, question, on_event, payload.thinking or THINKING.get(session_id))
     return {
@@ -243,7 +244,7 @@ async def query_async(request: Request, payload: QueryRequest) -> dict[str, str]
 async def query_result(task_id: str) -> dict[str, Any]:
     task = TASKS.get(task_id)
     if task is None:
-        raise HTTPException(status_code=404, detail="没有这个 task_id")
+        raise HTTPException(status_code=404, detail=t("没有这个 task_id"))
     if not task.done():
         return {"status": "pending"}
     if task.cancelled() or (error := task.exception()):
@@ -273,14 +274,14 @@ async def start_run(request: Request, payload: QueryRequest) -> dict[str, str | 
 @app.get("/commands", dependencies=[Depends(check_api_key)])
 async def commands() -> dict[str, str]:
     """全部“/”命令和说明。"""
-    return listed(app.state.toolbox)
+    return listed()
 
 
 @app.get("/runs/{session_id}/events", dependencies=[Depends(check_api_key)])
 async def run_events(session_id: str) -> StreamingResponse:
     """先发送一个 snapshot，是现在的样子，再接着发送之后的事件，直到这个会话停下来。断开后重新连接就能接上。"""
     if not default_sessions().load(session_id):
-        raise HTTPException(status_code=404, detail="没有这个会话")
+        raise HTTPException(status_code=404, detail=t("没有这个会话"))
 
     async def lines() -> AsyncGenerator[str, None]:
         async with aclosing(app.state.runs.events(session_id)) as events:
@@ -341,7 +342,7 @@ async def image_upload(request: Request, file: UploadFile) -> dict[str, str]:
 async def image_file(image_id: str) -> FileResponse:
     """取回一张上传过的图片，大图已经缩小。"""
     if (found := images.default_images().file(image_id)) is None:
-        raise HTTPException(status_code=404, detail="没有这张图片")
+        raise HTTPException(status_code=404, detail=t("没有这张图片"))
     return FileResponse(found[0], media_type=found[1], headers={"X-Content-Type-Options": "nosniff"})
 
 
@@ -362,7 +363,7 @@ async def knowledge_upload(request: Request, file: UploadFile) -> dict[str, Any]
 async def knowledge_job(job_id: str) -> dict[str, Any]:
     """一份资料处理到哪里：state 是 queued、converting、embedding、saving、done 或 failed。"""
     if (found := await knowledge.job(app.state.toolbox, job_id)) is None:
-        raise HTTPException(status_code=404, detail="没有这个处理进度")
+        raise HTTPException(status_code=404, detail=t("没有这个处理进度"))
     return found
 
 

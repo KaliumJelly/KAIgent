@@ -23,6 +23,7 @@ from agent.harness.store import default_store
 from agent.harness.skills import SkillTools
 from agent.harness.tidy import settled
 from agent.harness.toolbox import Toolbox
+from agent.i18n import t
 from agent.llm.types import Message
 from agent.runtime.control import Control
 from agent.runtime.loop import Progress, Run
@@ -75,7 +76,7 @@ async def resume(
     sessions = default_sessions()
     turns = _load(sessions, session_id)
     if not turns or turns[-1].run or not sessions.take(turns[-1].id):
-        raise NothingToResume("没有可以继续的问题，它可能已经答完，或者还在运行")
+        raise NothingToResume(t("没有可以继续的问题，它可能已经答完，或者还在运行"))
     return await _run(sessions, session_id, turns, toolbox, control or Control(), attended, thinking)
 
 
@@ -178,7 +179,7 @@ async def _alive(sessions: Sessions, turn_id: int) -> AsyncGenerator[None, None]
 
 def _load(sessions: Sessions, session_id: str) -> list[Turn]:
     if sessions.is_deleted(session_id):
-        raise SessionDeleted("这个会话已经删除，恢复后才能接着聊")
+        raise SessionDeleted(t("这个会话已经删除，恢复后才能接着聊"))
     return sessions.load(session_id)
 
 
