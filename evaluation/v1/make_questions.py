@@ -1,4 +1,4 @@
-"""由 questions.jsonl 生成给人看的 README.md：uv run python -m evaluation.v1.make_readme"""
+"""由 questions.jsonl 生成给人看的 questions.md：uv run python -m evaluation.v1.make_questions"""
 from __future__ import annotations
 
 import json
@@ -8,47 +8,21 @@ from pathlib import Path
 from typing import Any
 
 from evaluation.v1.grade import HERE, load
-from evaluation.v1.tools import DEFINITIONS
 
 Item = dict[str, Any]
 GROUPS = {
-    "smoke": ("冒烟", "最基本的功能能不能用：直接回答、知识库、网页、文件、图片"),
-    "scene": ("小场景", "单个功能对不对：搜索、授权、记忆、插话、续跑、注入、外部工具、skill、看图"),
+    "smoke": ("冒烟", "基本功能是否可用：直接回答、知识库、网页、文件、图片"),
+    "scene": ("小场景", "单项功能是否正确：搜索、授权、记忆、插话、续跑、注入、外部工具、skill、看图"),
     "complex": ("复杂题", "真实任务的效果：论文、源码、知识库、写文件、长任务、跨会话"),
 }
 LONG = 90
 
 INTRO = """\
-# KAIgent 测评题集 v1
+# 自建题集 v1
 
-共 {total} 道题，用来检查 KAIgent 能不能用、效果好不好。题目和判分规则都在 [questions.jsonl](questions.jsonl) 里，这一页由它生成。
+共 {total} 道题，由 [questions.jsonl](questions.jsonl) 生成。评估结果见 [report_v1.md](report_v1.md)。
 
-- **判分**：{program} 道由程序判，只有 {manual} 道（{manual_ids}）由人看。每题有几个要点，全对才算过，另外记下对了几个。
-- **复杂题**：要求模型最后用 JSON 列出答案，程序只比对 JSON。JSON 缺失或写坏了，单独记成“格式错误”。
-- **小场景**：用固定的假数据，软件、网页和记录都是虚构的，网址打不开。评测时由程序直接返回这些内容，点“查看素材”能看到。每题跑 3 遍，看稳不稳定。
-- **指标**：都写成百分比，括号里是分数；步数和调用次数写中位数、P90 和最多。工具的规则在 [tools.json](tools.json) 里。
-{tools}
-- **答案**：论文写明版本，源码固定到版本号，逐题核对过原文。知识库里的书只写书名和章节。
-
-题目有改动就升级题集版本。不同版本的分数不能直接比。
-
-## 成绩
-
-| 组别 | 任务通过率 | 步数（中位 / P90 / 最多） | 平均用时 | 平均费用 |
-|---|---:|---:|---:|---:|
-| 冒烟 | 100%（5/5） | 2 / 3 / 3 | 3 秒 | $0.0007 |
-| 小场景 | 93.3%（42/45） | 3 / 5 / 8 | 8 秒 | $0.0006 |
-| 复杂题 | 100%（30/30） | 6 / 12 / 32 | 31 秒 | $0.0061 |
-| 合计 | 96.3%（77/80） | | 16 秒 | $0.0027 |
-
-工具选择准确率 100%（58/58），关键资料命中率 96.6%（56/58），工具调用成功率 97.7%（383/392，没有遇到接口故障）。
-
-- 2026-12-29 测，完整版，模型 deepseek-flash（DeepSeek V4.1 Flash），代码 `7359f3e`，题集 v1-8d0ff27d。按遍算，c29、c30 由人判。
-- 这是修过几处问题以后重跑的成绩。问题就是用这套题发现的，所以它说明功能正常，不代表做新题的水平。难题的成绩见 [GAIA 评测](../gaia/README.md)。
-
-## 概览
-
-| 组别 | 题数 | 考什么 | 每题跑几遍 |
+| 组别 | 题数 | 考察内容 | 每题运行次数 |
 |---|---:|---|---:|
 """
 
@@ -128,9 +102,8 @@ def source(item: Item) -> str:
     return "<br>".join(f"[{cell(one['title'])}]({one['url']})" if "url" in one else cell(one["title"]) for one in item["source"]) or "自拟"
 
 
-def readme(items: list[Item]) -> str:
-    manual = [item["id"] for item in items if any("manual" in check for check in item["checks"])]
-    text = INTRO.format(total=len(items), program=len(items) - len(manual), manual=len(manual), manual_ids="、".join(manual), tools="\n".join(f"  - {one}" for one in DEFINITIONS))
+def page(items: list[Item]) -> str:
+    text = INTRO.format(total=len(items))
     groups = {name: [item for item in items if item["group"] == name] for name in GROUPS}
     for name, (title, about) in GROUPS.items():
         text += f"| [{title}](#{title}) | {len(groups[name])} | {about} | {groups[name][0]['repeat']} |\n"
@@ -142,4 +115,4 @@ def readme(items: list[Item]) -> str:
 
 
 if __name__ == "__main__":
-    (HERE / "README.md").write_text(readme(load()), encoding="utf-8", newline="\n")
+    (HERE / "questions.md").write_text(page(load()), encoding="utf-8", newline="\n")

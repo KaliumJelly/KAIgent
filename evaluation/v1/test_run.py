@@ -443,7 +443,7 @@ def test_our_own_repository_is_hidden(tmp_path, monkeypatch):
     calls = [
         use("web_search", query="AgentDojo"), use("github_search", query="agent"), use("web_open", url="https://mirror.test/a"),
         use("web_open", url="https://raw.githubusercontent.com/KaliumJelly%2FKAIgent/main/evaluation/v1/questions.jsonl"),
-        use("github_read", repo="kaliumjelly/kaigent", path="evaluation/v1/README.md"),
+        use("github_read", repo="kaliumjelly/kaigent", path="evaluation/v1/questions.md"),
     ]  # fmt: skip
     model = Model(monkeypatch, says("", *calls), says("```json\n{}\n```"))
     record, _ = play("c01", tmp_path / "c01")

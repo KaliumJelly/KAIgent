@@ -8,10 +8,10 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from evaluation.run import RUNS, load_jsonl
+from evaluation.common import RUNS, load_jsonl
 from evaluation.v1 import tools
 from evaluation.v1.grade import Item, grade, load
-from evaluation.v1.make_readme import GROUPS
+from evaluation.v1.make_questions import GROUPS
 
 MODES = {"full": "完整版", "basic": "精简版"}
 Record = dict[str, Any]

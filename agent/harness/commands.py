@@ -1,4 +1,4 @@
-"""“/”开头的命令，网页、API 和命令行共用。MCP 服务器和 skill 都在 /mcp 和 /skills 下面，不会和命令重名。"""
+"""“/”开头的命令，API 和命令行共用。MCP 服务器和 skill 都在 /mcp 和 /skills 下面，不会和命令重名。"""
 from __future__ import annotations
 
 import re
@@ -293,7 +293,7 @@ def _levels() -> list[str]:
 
 def _mode(wanted: str, now: str | None) -> Notice:
     if now is None:
-        return Notice(t("这里不能用 /mode。命令行和 /runs 接口可以，网页在左边的“写文件”里换。"))
+        return Notice(t("这里不能用 /mode。命令行和 /runs 接口可以。"))
     if not wanted:
         return Notice(t("现在是 {mode}：{about}。用 /mode auto 或 /mode manual 换。", mode=now.capitalize(), about=t(MODES[now])))
     if (wanted := wanted.lower()) not in MODES:

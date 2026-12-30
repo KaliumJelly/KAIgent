@@ -41,7 +41,7 @@ from agent.harness.tools import files, github, page, paper, search
 from agent.llm import client, models
 from agent.runtime.control import Control, Event
 from agent.runtime.loop import Run
-from evaluation.run import KNOWLEDGE_CONCURRENCY
+from evaluation.common import KNOWLEDGE_CONCURRENCY
 from evaluation.v1.grade import HERE, Item, ask
 
 FULL, BASIC = "full", "basic"

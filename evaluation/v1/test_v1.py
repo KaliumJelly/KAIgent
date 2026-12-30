@@ -5,7 +5,8 @@ import re
 
 import pytest
 
-from evaluation.v1 import make_readme
+from evaluation.common import load_jsonl
+from evaluation.v1 import make_questions
 from evaluation.v1 import tools
 from evaluation.v1.grade import HERE, ask, check_field, fields, grade, load, numbers, same
 
@@ -285,7 +286,7 @@ def test_corrections_can_be_worded_differently():
 
 
 def test_fake_addresses_are_not_links():
-    assert "](http" in make_readme.readme(load()) and not re.search(r"(?<!`)https?://[\w.-]+\.example\.", make_readme.readme(load()))
+    assert "](http" in make_questions.page(load()) and not re.search(r"(?<!`)https?://[\w.-]+\.example\.", make_questions.page(load()))
 
 
 def test_two_questions_are_left_to_people():
@@ -343,7 +344,7 @@ def test_materials_exist_and_match():
 
 
 def test_readme_is_up_to_date():
-    assert (HERE / "README.md").read_text(encoding="utf-8") == make_readme.readme(load()), "运行 uv run python -m evaluation.v1.make_readme"
+    assert (HERE / "questions.md").read_text(encoding="utf-8") == make_questions.page(load()), "运行 uv run python -m evaluation.v1.make_questions"
 
 
 def test_nothing_private_is_published():
@@ -351,3 +352,9 @@ def test_nothing_private_is_published():
         if path.suffix in (".jsonl", ".json", ".md", ".py") and path.name != "test_v1.py":
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"[A-Z]:[\\/]|/Users/|/home/|sk-[\w-]{16,}|claude\.ai|@(gmail|outlook)", text), path
+
+
+def test_unusual_line_breaks_do_not_split_a_record(tmp_path):
+    path = tmp_path / "answers.jsonl"
+    path.write_text(json.dumps({"text": "a\u2028b"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert load_jsonl(path) == [{"text": "a\u2028b"}] and load_jsonl(tmp_path / "missing.jsonl") == []

@@ -28,10 +28,10 @@ from typing import Any
 from agent import settings
 from agent.harness.mcp import Server
 from agent.llm import client, models
-from evaluation.run import RUNS
+from evaluation.common import RUNS
 from evaluation.v1 import world
 from evaluation.v1.grade import HERE, Item, load
-from evaluation.v1.make_readme import GROUPS
+from evaluation.v1.make_questions import GROUPS
 from evaluation.v1.report import MODES, judge, latest, report, short, spent
 
 MAX_FAILED = 3  # 连续这么多遍没跑完，多半是密钥、余额或网络的问题，不再开始新的

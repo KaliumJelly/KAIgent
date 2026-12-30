@@ -27,3 +27,6 @@ evaluation/runs/
 
 # 本地数据库
 /data/
+
+# 本地保存的笔记和计划
+/storage/

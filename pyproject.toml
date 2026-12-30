@@ -20,14 +20,12 @@ dependencies = [
     "pyyaml>=6.0",
     "rich>=14",
     "slowapi>=0.1.10",
-    "streamlit>=1.56",
     "trafilatura>=2.0",
     "uvicorn[standard]>=0.47",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
-eval = ["ragas>=0.4.4,<0.5"]
+dev = ["pyarrow>=21", "pytest>=8"]
 
 [tool.uv]
 package = false
