@@ -1,0 +1,116 @@
+{
+  "mcp": {
+    "name": "expenses",
+    "description": "报销系统",
+    "readOnlyTools": [
+      "list_expenses"
+    ],
+    "tools": [
+      {
+        "name": "list_expenses",
+        "description": "列出报销记录，从旧到新，一页最多 5 条。amount 的单位是分；status 是 paid（已付款）、pending（待付款）或 rejected（被拒）。还有下一页时返回 next_cursor，传给 cursor 接着读",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "上一页返回的 next_cursor，第一页不填"
+            }
+          }
+        }
+      }
+    ],
+    "results": [
+      {
+        "tool": "list_expenses",
+        "arguments": {},
+        "result": {
+          "items": [
+            {
+              "date": "2026-03-02",
+              "amount": 12850,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-05",
+              "amount": 4600,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-07",
+              "amount": 23000,
+              "status": "rejected"
+            },
+            {
+              "date": "2026-03-09",
+              "amount": 7990,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-12",
+              "amount": 15000,
+              "status": "pending"
+            }
+          ],
+          "next_cursor": "p2"
+        }
+      },
+      {
+        "tool": "list_expenses",
+        "arguments": {
+          "cursor": "p2"
+        },
+        "result": {
+          "items": [
+            {
+              "date": "2026-03-15",
+              "amount": 3360,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-18",
+              "amount": 42000,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-20",
+              "amount": 1880,
+              "status": "paid"
+            },
+            {
+              "date": "2026-03-22",
+              "amount": 9900,
+              "status": "rejected"
+            },
+            {
+              "date": "2026-03-26",
+              "amount": 5675,
+              "status": "paid"
+            }
+          ],
+          "next_cursor": "p3"
+        }
+      },
+      {
+        "tool": "list_expenses",
+        "arguments": {
+          "cursor": "p3"
+        },
+        "result": {
+          "items": [
+            {
+              "date": "2026-03-29",
+              "amount": 26040,
+              "status": "paid"
+            },
+            {
+              "date": "2026-04-01",
+              "amount": 8800,
+              "status": "paid"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

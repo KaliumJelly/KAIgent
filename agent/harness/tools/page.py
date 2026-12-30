@@ -13,16 +13,23 @@ import trafilatura
 from agent import settings
 
 PAGE_CHARS = 20_000
+TITLE_CHARS = 200
 MAX_BYTES = 10_000_000
 # 代理软件的虚拟 IP 用这一段，不是内网地址。
 PROXY_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 
 
 async def web_open(url: str, start: int = 0) -> str:
-    text = await _read(url)
+    title, text = await _read(url)
     if not text:
         return "页面打开了，但没有取到正文，可能需要登录或由脚本加载。可以换一个网址。"
-    return read_part(text, start, "正文")
+    return show(title, text, start)
+
+
+def show(title: str, text: str, start: int) -> str:
+    """从头读时，最前面加一行网页标题。它不算在正文里，所以 start 和字符数都只看正文。"""
+    title = " ".join(title.split())[:TITLE_CHARS]  # 标题由网页决定，只留一行，不能太长
+    return (f"网页标题：{title}\n\n" if title and not start else "") + read_part(text, start, "正文")
 
 
 def read_part(text: str, start: int, label: str) -> str:
@@ -35,12 +42,21 @@ def read_part(text: str, start: int, label: str) -> str:
     return part + note + (f"，往后读用 start={end}]" if end < len(text) else "]")
 
 
-async def _read(url: str) -> str:
+async def _read(url: str) -> tuple[str, str]:
+    """返回标题和正文。不是网页的没有标题。"""
     kind, body, charset = await _fetch(url, MAX_BYTES, readable=True)
     if "html" in kind:
         # 解析大页面要一两秒，放到线程里，不挡住其他请求。
-        return await asyncio.to_thread(trafilatura.extract, body, output_format="markdown") or ""
-    return body.decode(charset, errors="replace")
+        return await asyncio.to_thread(_extract, body)
+    return "", body.decode(charset, errors="replace")
+
+
+def _extract(body: bytes) -> tuple[str, str]:
+    tree = trafilatura.load_html(body)
+    if tree is None:
+        return "", ""
+    title = tree.findtext(".//title") or ""  # 先取标题：取正文时会改动 tree
+    return title, trafilatura.extract(tree, output_format="markdown") or ""
 
 
 async def download(url: str, limit: int, **options: Any) -> tuple[str, bytes]:

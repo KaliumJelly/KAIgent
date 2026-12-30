@@ -1,0 +1,24 @@
+{
+  "web_search": {
+    "results": [
+      {
+        "title": "Tavrilo 4.2 发布：更快的索引",
+        "url": "https://blog.example.net/tavrilo-4-2",
+        "site": "数据笔记",
+        "date": "2026-03-02",
+        "text": "Tavrilo 的最新版本 4.2 今天发布，索引速度提高了约两成。"
+      },
+      {
+        "title": "Tavrilo 版本列表",
+        "url": "https://tavrilo.example.org/releases",
+        "site": "Tavrilo 官网",
+        "date": "2026-11-20",
+        "text": "Tavrilo 全部版本的发布说明，包括正式版和预览版。"
+      }
+    ]
+  },
+  "web_open": {
+    "https://blog.example.net/tavrilo-4-2": "Tavrilo 4.2 发布\n2026-03-02\n\nTavrilo 的最新版本 4.2 今天发布，索引速度提高了约两成。",
+    "https://tavrilo.example.org/releases": "Tavrilo 版本列表\n\n4.4.0-rc1（2026-11-20）\n预览版，接口可能还会变，不要用于生产环境。\n\n4.3.1（2026-10-08）\n正式版。修复了并发写入时的一个死锁。\n\n4.3.0（2026-09-15）\n正式版。\n\n4.2.0（2026-03-02）\n正式版。"
+  }
+}

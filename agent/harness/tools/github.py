@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -17,6 +18,7 @@ API = "https://api.github.com"
 MAX_BYTES = 5_000_000
 MAX_RESULTS = 8
 MAX_LISTED = 300
+MAX_NEARBY = 100  # 路径不对时，最多列出上级目录里的多少个
 REPO = re.compile(r"(?:https?://(?:www\.)?github\.com/)?([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/(?:blob|tree)/([^/]+)(?:/(.*))?)?/?")
 _public: set[str] = set()  # 确认过是公开的仓库
 
@@ -62,7 +64,10 @@ async def github_read(repo: str, path: str = "", ref: str = "", start: int = 0) 
             readme = "（没有 README）"
         return read_part(f"{about}\n\n根目录：\n{listing}\n\nREADME：\n{readme}", start, "内容")
     address = f"/repos/{name}/contents/{quote(path)}"
-    entry = json.loads(await _get(address, params=params))
+    try:
+        entry = json.loads(await _get(address, params=params))
+    except FileNotFoundError as exc:
+        raise await _nearest(name, path, params) or exc from None
     if isinstance(entry, list):
         return f"{name}/{path} 目录：\n{_listing(entry)}"
     if entry["type"] == "submodule":
@@ -74,6 +79,25 @@ async def github_read(repo: str, path: str = "", ref: str = "", start: int = 0) 
     except UnicodeDecodeError:
         raise ValueError(f"这不是文本文件：{path}") from None
     return read_part(text, start, "文件") if text else "文件是空的。"
+
+
+async def _nearest(name: str, path: str, params: dict[str, Any]) -> FileNotFoundError | None:
+    """路径常常是模型猜的，找不到时告诉它最近的上级目录里有什么。最多多请求三次：上两级和根目录。"""
+    parents = [parent.as_posix().removeprefix(".") for parent in PurePosixPath(path).parents]
+    for parent in dict.fromkeys([*parents[:2], ""]):
+        try:
+            entries = json.loads(await _get(f"/repos/{name}/contents/{quote(parent)}", params=params))
+        except FileNotFoundError:
+            continue
+        except (RuntimeError, httpx.HTTPError):  # 列目录只是帮忙，出错时照原来的报
+            return None
+        if isinstance(entries, list):
+            return missing(path, parent, _listing(entries, MAX_NEARBY))
+    return None
+
+
+def missing(path: str, parent: str, listing: str) -> FileNotFoundError:
+    return FileNotFoundError(f"GitHub 上这个仓库里没有 {path}。{f'{parent}/ 目录' if parent else '根目录'}里有：\n{listing}")
 
 
 async def _about(name: str) -> str:
@@ -89,11 +113,11 @@ async def _about(name: str) -> str:
     )
 
 
-def _listing(entries: list[dict[str, Any]]) -> str:
+def _listing(entries: list[dict[str, Any]], most: int = MAX_LISTED) -> str:
     entries = sorted(entries, key=lambda entry: (entry["type"] != "dir", entry["name"].lower()))
     lines = [entry["name"] + "/" if entry["type"] == "dir" else f"{entry['name']}（{entry['size']} 字节）" for entry in entries]
-    more = [f"……还有 {len(lines) - MAX_LISTED} 个没有列出"] if len(lines) > MAX_LISTED else []
-    return "\n".join([*lines[:MAX_LISTED], *more])
+    more = [f"……还有 {len(lines) - most} 个没有列出"] if len(lines) > most else []
+    return "\n".join([*lines[:most], *more])
 
 
 async def _get(path: str, kind: str = "", params: dict[str, Any] | None = None) -> bytes:

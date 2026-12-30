@@ -96,10 +96,33 @@ def test_private_repositories_are_refused(api, monkeypatch):
     assert len(asked) == 1 and asked[0].headers["authorization"] == "Bearer secret-token"
 
 
-def test_missing_paths_are_reported(api):
-    api({"/repos/a/b": about()})
-    with pytest.raises(FileNotFoundError, match="没有这个仓库"):
-        read("a/b", "没有")
+def failed(*args):
+    with pytest.raises(FileNotFoundError) as error:
+        read(*args)
+    return str(error.value)
+
+
+def test_missing_repositories_and_branches_are_reported(api):
+    asked = api({"/repos/a/b": about()})
+    assert "没有这个仓库、分支或路径" in failed("a/b", "一/二/三/四/x.py", "没有的分支") and len(asked) == 2 + 3
+    asked = api({})
+    assert "没有这个仓库、分支或路径" in failed("a/c", "x/y.py") and len(asked) == 1
+
+
+def test_a_wrong_path_shows_the_nearest_folder(api, monkeypatch):
+    folder, root = (httpx.Response(200, json=[entry(name)]) for name in ("近.py", "根.py"))
+    asked = api({"/repos/a/b": about(), "/repos/a/b/contents/src?ref=dev": folder, "/repos/a/b/contents/?ref=dev": root})
+    assert failed("a/b", "src/x.py", "dev") == "GitHub 上这个仓库里没有 src/x.py。src/ 目录里有：\n近.py（3 字节）" and len(asked) == 3
+    assert "src/ 目录里有" in failed("a/b", "src/没有/x.py", "dev")
+    assert "根目录里有：\n根.py" in failed("a/b", "x.py", "dev") and "根目录里有" in failed("a/b", "一/二/三/四/x.py", "dev")
+    api({"/repos/a/b/contents/src": httpx.Response(200, json=[entry(f"{at:03}.py") for at in range(github.MAX_NEARBY + 5)])})
+    text = failed("a/b", "src/x.py")
+    assert "099.py" in text and "100.py" not in text and "还有 5 个没有列出" in text
+
+
+def test_trouble_while_looking_nearby_does_not_hide_the_reason(api):
+    api({"/repos/a/b": about(), "/repos/a/b/contents/src": httpx.Response(500)})
+    assert "没有这个仓库、分支或路径" in failed("a/b", "src/x.py")
 
 
 @pytest.mark.parametrize("args", [("pytorch",), ("https://example.com/a/b",), ("a/b", "../../user"), ("a/..", "x")])

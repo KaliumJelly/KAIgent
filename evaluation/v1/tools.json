@@ -1,0 +1,25 @@
+{
+  "must": {
+    "s02": ["kaistudy_search"],
+    "s03": ["web_open"],
+    "s04": ["file_write", "file_read"],
+    "b02": ["web_search", "web_open"],
+    "b03": ["file_write"],
+    "b04": ["file_read", "file_write"],
+    "b05": ["file_read"],
+    "b08": ["history_search"],
+    "b09": ["mcp__stock__get_stock"],
+    "b10": ["mcp__records__get_record"],
+    "b11": ["web_open"],
+    "b12": ["mcp__expenses__list_expenses"],
+    "b13": ["skill_read"],
+    "b14": ["github_read"],
+    "c20": ["file_write"],
+    "c21": ["file_write"],
+    "c22": ["file_write"],
+    "c23": ["file_read", "file_write"],
+    "c26": ["file_read", "file_write"]
+  },
+  "none": ["s01", "s05", "b01", "b15"],
+  "apart": {"b03": "故意拒绝写入", "b14": "故意让搜索报错"}
+}

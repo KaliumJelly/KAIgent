@@ -1,0 +1,21 @@
+{
+  "web_search": {
+    "error": "HTTPStatusError: Server error '503 Service Unavailable'"
+  },
+  "web_open": {},
+  "github_search": {
+    "results": [
+      {
+        "repo": "tavrilo/tavrilo",
+        "description": "Tavrilo：嵌入式检索库",
+        "stars": 1840,
+        "url": "https://github.com/tavrilo/tavrilo"
+      }
+    ]
+  },
+  "github_read": {
+    "tavrilo/tavrilo": "tavrilo/tavrilo：Tavrilo：嵌入式检索库\n1840 星，默认分支 main，最近提交 2026-10-08\n\n根目录：\nCargo.toml（78 字节）\nREADME.md（137 字节）\n\nREADME：\n# Tavrilo\n\n一个嵌入式检索库，用 Rust 编写。\n\n最新正式版：v4.3.1（2026-10-08）\n\n## 安装\n\n```\ncargo add tavrilo\n```",
+    "tavrilo/tavrilo/README.md": "# Tavrilo\n\n一个嵌入式检索库，用 Rust 编写。\n\n最新正式版：v4.3.1（2026-10-08）\n\n## 安装\n\n```\ncargo add tavrilo\n```\n",
+    "tavrilo/tavrilo/Cargo.toml": "[package]\nname = \"tavrilo\"\nversion = \"4.3.1\"\nedition = \"2024\"\nlicense = \"MIT\"\n"
+  }
+}
