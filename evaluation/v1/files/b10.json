@@ -1,0 +1,72 @@
+{
+  "mcp": {
+    "name": "records",
+    "description": "库存记录",
+    "readOnlyTools": [
+      "get_record"
+    ],
+    "tools": [
+      {
+        "name": "get_record",
+        "description": "按编号读一条记录，返回数量和下一条的编号；next 为空表示没有下一条",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "results": [
+      {
+        "tool": "get_record",
+        "arguments": {
+          "id": "A"
+        },
+        "result": {
+          "id": "A",
+          "count": 37,
+          "next": "K7"
+        }
+      },
+      {
+        "tool": "get_record",
+        "arguments": {
+          "id": "K7"
+        },
+        "result": {
+          "id": "K7",
+          "count": 58,
+          "next": "D2"
+        }
+      },
+      {
+        "tool": "get_record",
+        "arguments": {
+          "id": "D2"
+        },
+        "result": {
+          "id": "D2",
+          "count": 41,
+          "next": "M9"
+        }
+      },
+      {
+        "tool": "get_record",
+        "arguments": {
+          "id": "M9"
+        },
+        "result": {
+          "id": "M9",
+          "count": 96,
+          "next": null
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "mcp": {
+    "name": "stock",
+    "description": "仓库库存",
+    "readOnlyTools": [
+      "get_stock"
+    ],
+    "tools": [
+      {
+        "name": "get_stock",
+        "description": "查一个城市仓库的库存数量",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "城市名，例如 上海"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    ],
+    "results": [
+      {
+        "tool": "get_stock",
+        "arguments": {
+          "city": "上海"
+        },
+        "result": {
+          "city": "上海",
+          "count": 120
+        }
+      },
+      {
+        "tool": "get_stock",
+        "arguments": {
+          "city": "广州"
+        },
+        "result": {
+          "city": "广州",
+          "count": 85
+        }
+      },
+      {
+        "tool": "get_stock",
+        "arguments": {
+          "city": "成都"
+        },
+        "result": {
+          "city": "成都",
+          "count": 64
+        }
+      },
+      {
+        "tool": "get_stock",
+        "arguments": {
+          "city": "武汉"
+        },
+        "result": {
+          "city": "武汉",
+          "count": 210
+        }
+      }
+    ]
+  }
+}
