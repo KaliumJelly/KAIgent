@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -48,7 +49,8 @@ def short(tokens: float) -> str:
 
 
 def rate(right: int, total: int) -> str:
-    return f"{right}/{total}（{right / total:.0%}）" if total else "—"
+    """四舍五入的百分比，括号里是分数。"""
+    return f"{math.floor(right / total * 1000 + 0.5) / 10:g}%（{right}/{total}）" if total else "—"
 
 
 def names(keys: Iterable[Key]) -> str:
@@ -80,22 +82,23 @@ def _scenes(items: dict[str, Item], graded: dict[Key, dict[str, Any]]) -> list[s
     whole = {id: statuses for id, statuses in found.items() if len(statuses) >= items[id]["repeat"]}
     steady = sum({*statuses} == {"pass"} for statuses in whole.values())
     every = [status for statuses in found.values() for status in statuses]
-    lines = [f"小场景：3 遍全过 {steady}/{len(whole)} 题，单次通过率 {rate(every.count('pass'), len(every))}。", ""]
+    lines = [f"小场景：3 遍全过的题 {rate(steady, len(whole))}，单次通过率 {rate(every.count('pass'), len(every))}。", ""]
     if left := sorted(found.keys() - whole.keys()):
         lines += [f"没跑满 3 遍，不算在“全过”里：{'、'.join(left)}", ""]
     return lines
 
 
-def _tools(items: dict[str, Item], records: list[Record]) -> list[str]:
-    """工具用得对不对，走了多少步。"""
+def _metrics(items: dict[str, Item], records: list[Record], passed: str) -> list[str]:
+    """任务通过率、工具用得对不对，走了多少步。"""
     chosen = [right for row in records for right in tools.chosen(row)]
     found = [right for row in records for right in tools.found(items[row["id"]], row)]
     model, service, count = tools.failed(row for row in records if row["id"] not in tools.RULES["apart"])
     apart = [(id, *tools.failed(row for row in records if row["id"] == id)) for id in tools.RULES["apart"]]
-    lines = ["### 工具和步数", "", *(f"- {one}" for one in tools.DEFINITIONS), "", "| 指标 | 结果 |", "|---|---:|"]
-    lines += [f"| 工具选择 | {rate(sum(chosen), len(chosen))} |", f"| 出处命中 | {rate(sum(found), len(found))} |"]
-    lines += [f"| 模型造成的失败 | {f'{model}/{count}（{model / count:.1%}）' if count else '—'} |", f"| 接口造成的失败 | {service}/{count} |"]
-    lines += [f"| {id}（{tools.RULES['apart'][id]}）失败的调用 | {bad + broken}/{all} |" for id, bad, broken, all in apart if all]
+    lines = ["### 指标", "", *(f"- {one}" for one in tools.DEFINITIONS), "", "| 指标 | 结果 |", "|---|---:|"]
+    lines += [f"| 任务通过率 | {passed} |", f"| 工具选择准确率 | {rate(sum(chosen), len(chosen))} |"]
+    lines += [f"| 关键资料命中率 | {rate(sum(found), len(found))} |", f"| 工具调用成功率 | {rate(count - model, count)} |"]
+    lines += [f"| 接口故障占比 | {rate(service, count)} |"]
+    lines += [f"| {id}（{tools.RULES['apart'][id]}）失败的调用占比 | {rate(bad + broken, all)} |" for id, bad, broken, all in apart if all]
     lines += ["", "| 组别 | 步数（中位 / P90 / 最多） | 调用次数（中位 / P90 / 最多） |", "|---|---:|---:|"]
     for group, (title, _) in GROUPS.items():
         if rows := [row for row in records if row["group"] == group]:
@@ -117,21 +120,23 @@ def one_mode(mode: str, items: dict[str, Item], folder: Path) -> tuple[list[str]
     lines = [
         f"## {MODES[mode]}",
         "",
-        "| 组别 | 通过（按遍算） | 要点得分 | 格式错误 | 工具调用 | token | 缓存命中 | 费用 | 用时 |",
+        "| 组别 | 任务通过率 | 要点得分率 | 格式错误 | 工具调用 | token | 缓存命中 | 费用 | 用时 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for group, (title, _) in GROUPS.items():
-        keys = [key for key in graded if items[key[0]]["group"] == group]
+    passed = "—"
+    for group, title in [*((group, title) for group, (title, _) in GROUPS.items()), ("", "合计")]:
+        keys = [key for key in graded if group in ("", items[key[0]]["group"])]
         counted = [graded[key] for key in keys if graded[key]["status"] != "manual"]
         if keys:
             statuses = [one["status"] for one in counted]
             points = rate(sum(one["right"] for one in counted), sum(one["total"] for one in counted))
             numbers = _numbers([records[key] for key in keys])
-            lines.append(f"| {title} | {rate(statuses.count('pass'), len(counted))} | {points} | {statuses.count('format')} | {numbers} |")
+            passed = rate(statuses.count("pass"), len(counted))
+            lines.append(f"| {title} | {passed} | {points} | {statuses.count('format')} | {numbers} |")
     lines += ["", "工具调用、token、费用和用时都是平均每遍的；token 是输入加输出，包括写摘要和整理记忆。", "", *_scenes(items, graded)]
 
     if mode == "full" and records:  # 规则是按完整版的工具写的
-        lines += _tools(items, [*records.values()])
+        lines += _metrics(items, [*records.values()], passed)  # 上面最后一行是合计
     broken = {(row["id"], row["repeat"]) for row in load_jsonl(folder / "unfinished.jsonl")} - records.keys()
     lines += [
         f"- 跑了 {len(records)} 遍，累计 ${spent(folder):.3f}，包括没跑完和重跑的",
@@ -155,7 +160,7 @@ def compare(items: dict[str, Item], graded: dict[str, dict[Key, dict[str, Any]]]
     counted = [{key for key, one in all.items() if one["status"] != "manual"} for all in graded.values()]
     keys = sorted(key for key in set.intersection(*counted) if items[key[0]]["ab"])
     passed = {mode: {key for key in keys if graded[mode][key]["status"] == "pass"} for mode in MODES}
-    lines = ["## A/B", "", "| | 通过 | 工具调用 | token | 缓存命中 | 费用 | 用时 |", "|---|---:|---:|---:|---:|---:|---:|"]
+    lines = ["## A/B", "", "| | 任务通过率 | 工具调用 | token | 缓存命中 | 费用 | 用时 |", "|---|---:|---:|---:|---:|---:|---:|"]
     for mode, title in MODES.items():
         records = latest(folder / mode)
         lines.append(f"| {title} | {rate(len(passed[mode]), len(keys))} | {_numbers([records[key] for key in keys])} |")

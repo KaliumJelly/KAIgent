@@ -30,7 +30,7 @@ from tests.fake_kaistudy import server as kaistudy
 
 ITEMS = {item["id"]: item for item in load()}
 NOW = {"model": "deepseek-flash（思考等级 default）", "commit": "abc", "version": "v1-测试"}
-REAL = [os.path.normcase(str(path)) for path in (settings.PROJECT_ROOT / "data", settings.FILES_DIR.resolve())]
+REAL = [os.path.normcase(str(path)) + os.sep for path in (settings.PROJECT_ROOT / "data", settings.FILES_DIR.resolve())]
 touched = []  # 碰过哪些真实数据的位置
 
 
@@ -38,7 +38,7 @@ def watch(event, args):
     """Python 每次打开、列出、新建、改名和删除文件都会经过这里，数据库也算。"""
     if event in ("open", "sqlite3.connect", "os.listdir", "os.scandir", "os.mkdir", "os.rename", "os.remove", "os.rmdir", "shutil.copyfile"):
         for path in args[:2]:
-            if isinstance(path, str | os.PathLike) and os.path.normcase(os.path.abspath(path)).startswith(tuple(REAL)):
+            if isinstance(path, str | os.PathLike) and (os.path.normcase(os.path.abspath(path)) + os.sep).startswith(tuple(REAL)):
                 touched.append((event, str(path)))
 
 
@@ -593,7 +593,7 @@ def test_verdicts_by_people_are_counted(tmp_path, monkeypatch):
     assert "| 复杂题 | — |" in reporting.report(tmp_path)
     (folder / "manual.json").write_text('{"c29-1": "pass", "c30-1": "fail"}', encoding="utf-8")
     text = reporting.report(tmp_path)
-    assert "| 复杂题 | 1/2（50%） |" in text and "要人看：c29 第 2 遍" in text and "由人判的：c29 第 1 遍、c30 第 1 遍" in text
+    assert "| 复杂题 | 50%（1/2） |" in text and "要人看：c29 第 2 遍" in text and "由人判的：c29 第 1 遍、c30 第 1 遍" in text
     assert "- c30 第 1 遍：人判的" in text and (folder / "records.jsonl").read_bytes() == before
     (folder / "manual.json").write_text('{"c29-1": "对"}', encoding="utf-8")
     with pytest.raises(SystemExit, match="pass 或 fail"):
@@ -759,8 +759,8 @@ def test_the_whole_command(tmp_path, monkeypatch, capsys):
     Model(monkeypatch, says("390"), *[says("vLLM 是推理引擎。")] * 3)
     command(monkeypatch, "试", "--ids", "s01,b01", "--concurrency", "1", "--mode", "basic")
     shown = capsys.readouterr().out
-    assert "| 冒烟 | 1/1（100%） | 4/4（100%） | 0 | 0.0 | 2.2K | 40% |" in shown
-    assert "小场景：3 遍全过 0/1 题，单次通过率 2/3（67%）" in shown and "小场景：3 遍全过 1/1 题" in shown
+    assert "| 冒烟 | 100%（1/1） | 100%（4/4） | 0 | 0.0 | 2.2K | 40% |" in shown
+    assert "小场景：3 遍全过的题 0%（0/1），单次通过率 66.7%（2/3）" in shown and "小场景：3 遍全过的题 100%（1/1）" in shown
     assert "要人看：c29 第 1 遍" in shown and "- 只有完整版通过：s01 第 1 遍" in shown and "- 只有精简版通过：b01 第 2 遍" in shown
     assert "[1/5] s01 第 1 遍 通过" in shown and "2.2K token" in shown
     count = len(model.asked)
@@ -774,7 +774,25 @@ def test_format_errors_are_counted_apart(tmp_path, monkeypatch):
     Model(monkeypatch, says("答案是 25 次。"))
     asyncio.run(run_all([(ITEMS["c13"], 1)], tmp_path / "full"))
     text = reporting.report(tmp_path)
-    assert "| 复杂题 | 0/1（0%） | 0/1（0%） | 1 |" in text and "- c13 第 1 遍：格式错误" in text
+    assert "| 复杂题 | 0%（0/1） | 0%（0/1） | 1 |" in text and "- c13 第 1 遍：格式错误" in text
+
+
+def test_metrics_are_percentages(tmp_path, monkeypatch):
+    """猜错路径算模型造成的，接口故障不算；b03 故意拒绝的单独列。"""
+
+    async def down(**arguments):
+        httpx.Response(503, request=httpx.Request("POST", search.WEB_ENDPOINT)).raise_for_status()
+
+    monkeypatch.setitem(toolbox.BUILTIN, "web_search", down)
+    first = [use("file_read", path="没有.txt"), use("web_search", query="x"), use("file_write", path="smoke.txt", content="KAI-2048")]
+    refused = [says("", use("file_write", path="report.md", content="x")), says("没有写成。")]
+    Model(monkeypatch, says("", *first), says("", use("file_read", path="smoke.txt")), says("KAI-2048"), *refused)
+    asyncio.run(run_all([(ITEMS["s04"], 1), (ITEMS["b03"], 1)], tmp_path / "full"))
+    text = reporting.report(tmp_path)
+    assert "| 任务通过率 | 100%（2/2） |" in text and "| 合计 | 100%（2/2） |" in text and "| 工具选择准确率 | 100%（3/3） |" in text
+    assert "| 关键资料命中率 | — |" in text and "| 工具调用成功率 | 75%（3/4） |" in text and "| 接口故障占比 | 25%（1/4） |" in text
+    assert "| b03（故意拒绝写入）失败的调用占比 | 100%（1/1） |" in text and "| 冒烟 | 3 / 3 / 3 | 4 / 4 / 4 |" in text
+    assert [reporting.rate(77, 80), reporting.rate(1, 1), reporting.rate(0, 0)] == ["96.3%（77/80）", "100%（1/1）", "—"]
 
 
 def test_tokens_are_written_with_units():
