@@ -31,5 +31,6 @@ dev = ["pyarrow>=21", "pytest>=8"]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "benchmarks", "evaluation"]
+norecursedirs = [".*", "runs", "datasets", "data"]
 pythonpath = ["."]
